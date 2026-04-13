@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<title>Sortie</title>
+
+		<!-- PWA -->
+		<link rel="manifest" href="/manifest.json" />
+		<meta name="theme-color" content="#0d1117" />
+
+		<!-- iOS standalone -->
+		<meta name="apple-mobile-web-app-capable" content="yes" />
+		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+		<meta name="apple-mobile-web-app-title" content="Sortie" />
+		<link rel="apple-touch-icon" href="/icon-192.svg" />
+
+		<!-- Safe area -->
+		<style>
+			:root {
+				--sat: env(safe-area-inset-top, 0px);
+				--sab: env(safe-area-inset-bottom, 0px);
+				--sal: env(safe-area-inset-left, 0px);
+				--sar: env(safe-area-inset-right, 0px);
+			}
+		</style>
+
+		<script>
+			const t = localStorage.getItem('sortie-theme');
+			if (t) document.documentElement.setAttribute('data-theme', t);
+		</script>
+		%sveltekit.head%
+	</head>
+	<body data-sveltekit-preload-data="hover">
+		<div style="display: contents">%sveltekit.body%</div>
+	</body>
+</html>
