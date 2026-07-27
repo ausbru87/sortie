@@ -98,6 +98,8 @@ const server = new McpServer(
       '- Setting a task to "cancelled" requires cancelled_reason.',
       '- update_* tools are partial: send only the fields you want to change.',
       '- To avoid clobbering a concurrent edit, pass the etag from a read as if_match.',
+      '- Assignees are a CLOSED roster. owner must be a registered name, or several',
+      '  joined with " + ". Call list_people; register with create_person.',
       '- Tags are a CLOSED vocabulary and a task may carry at most 4. Call list_tags',
       '  to see what is allowed; register a genuinely new one with create_tag rather',
       '  than inventing it inline, which just fails validation.',
@@ -240,7 +242,8 @@ server.registerTool('create_task', {
     title: z.string().min(1).max(500),
     workstream: z.string().optional().describe('Existing workstream id, or "" for none.'),
     milestone: z.string().optional().describe('Existing milestone id, or "" for none.'),
-    owner: z.string().max(200).optional(),
+    owner: z.string().max(200).optional()
+      .describe('A registered assignee, or several joined with " + ". Must exist in the roster (list_people); "" means unassigned. Stored in a canonical sorted order.'),
     due: z.string().optional().describe('ISO date YYYY-MM-DD, or "" for none.'),
     priority: PRIORITY.optional(),
     status: TASK_STATUS.optional(),
@@ -264,7 +267,8 @@ server.registerTool('update_task', {
     title: z.string().min(1).max(500).optional(),
     workstream: z.string().optional(),
     milestone: z.string().optional(),
-    owner: z.string().max(200).optional(),
+    owner: z.string().max(200).optional()
+      .describe('A registered assignee, or several joined with " + ". "" clears it.'),
     due: z.string().optional().describe('ISO date YYYY-MM-DD, or "" to clear.'),
     priority: PRIORITY.optional(),
     status: TASK_STATUS.optional(),
@@ -303,6 +307,34 @@ server.registerTool('delete_task', {
 }, handler(async ({ slug, task_id, if_match }) => {
   await client.del(`/projects/${slug}/tasks/${task_id}`, { ifMatch: if_match });
   return asText({ deleted: task_id });
+}));
+
+server.registerTool('list_people', {
+  title: 'List assignees',
+  description: 'The assignee roster with how many tasks each holds. Assignees are a CLOSED roster: a task\'s owner must be one of these names, or several joined with " + ". Check here before setting an owner.',
+  inputSchema: {},
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, handler(async () => asText((await client.get('/people')).data)));
+
+server.registerTool('create_person', {
+  title: 'Register an assignee',
+  description: 'Add someone to the roster so tasks can be assigned to them. Check list_people first — near-duplicate spellings of the same person are exactly what the roster exists to prevent.',
+  inputSchema: {
+    name: z.string().min(1).max(60).describe('May not contain "+", which separates multiple assignees.'),
+    description: z.string().max(200).optional(),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+}, handler(async ({ name, description }) =>
+  asText((await client.post('/people', defined({ name, description }))).data)));
+
+server.registerTool('delete_person', {
+  title: 'Remove an assignee',
+  description: 'Take someone off the roster. Refused while any task is still assigned to them — reassign those first.',
+  inputSchema: { name: z.string() },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+}, handler(async ({ name }) => {
+  await client.del(`/people/${encodeURIComponent(name)}`);
+  return asText({ deleted: name });
 }));
 
 server.registerTool('list_tags', {

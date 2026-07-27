@@ -126,10 +126,10 @@ describe('mcp server against a live tracker', () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     const expected = [
-      'create_milestone', 'create_project', 'create_risk', 'create_tag', 'create_task', 'create_workstream',
-      'delete_milestone', 'delete_project', 'delete_risk', 'delete_tag', 'delete_task', 'delete_workstream',
+      'create_milestone', 'create_person', 'create_project', 'create_risk', 'create_tag', 'create_task', 'create_workstream',
+      'delete_milestone', 'delete_person', 'delete_project', 'delete_risk', 'delete_tag', 'delete_task', 'delete_workstream',
       'export_project', 'get_overview', 'get_project', 'get_project_state', 'get_task',
-      'list_milestones', 'list_projects', 'list_risks', 'list_tags', 'list_tasks', 'list_workstreams',
+      'list_milestones', 'list_people', 'list_projects', 'list_risks', 'list_tags', 'list_tasks', 'list_workstreams',
       'move_task',
       'update_milestone', 'update_project', 'update_risk', 'update_tag', 'update_task', 'update_workstream',
     ].sort();
@@ -407,6 +407,19 @@ describe('mcp server against a live tracker', () => {
       name: 'export_project', arguments: { slug: 'mcp-seed', format: 'tasks.csv' },
     }));
     assert.match(csv.split('\n')[0], /^id,title,workstream/);
+  });
+
+  test('assignees come from a roster, and an unknown one is refused', async () => {
+    const bad = await client.callTool({
+      name: 'create_task', arguments: { slug: 'mcp-seed', title: 'bad owner', owner: 'Ghost' } });
+    assert.match(errorTextOf(bad), /unknown assignee/);
+
+    jsonOf(await client.callTool({ name: 'create_person', arguments: { name: 'Ghost' } }));
+    const ok = jsonOf(await client.callTool({
+      name: 'create_task', arguments: { slug: 'mcp-seed', title: 'good owner', owner: 'Ghost' } }));
+    assert.equal(ok.owner, 'Ghost');
+    assert.ok((jsonOf(await client.callTool({ name: 'list_people', arguments: {} }))).people
+      .some((p) => p.name === 'Ghost'));
   });
 
   test('list_tags returns the vocabulary with scope and usage', async () => {

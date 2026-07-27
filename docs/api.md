@@ -125,6 +125,8 @@ for high-frequency independent edits.
 | `GET` | `/openapi.yaml` | This API's spec. |
 | `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
 | `GET` | `/api/v1/overview` | Cross-project rollup for a dashboard. See below. |
+| `GET/POST` | `/api/v1/people` | The assignee roster / register someone. |
+| `DELETE` | `/api/v1/people/{name}` | Remove someone. `409` while still assigned. |
 | `GET/POST` | `/api/v1/tags` | The global tag vocabulary / register a global tag. |
 | `PATCH` | `/api/v1/tags/{name}` | Rename (cascades everywhere), merge, demote to one project, or set description. |
 | `DELETE` | `/api/v1/tags/{name}` | Remove a global tag. `409` while in use. |
@@ -211,6 +213,25 @@ tasks first. This keeps the Markdown/CSV exports free of dangling references.
 
 ## Object shapes
 
+### Assignees
+
+`owner` is a **closed roster**, not free text, and it is routinely plural — a
+task can be owned by several people or orgs at once.
+
+The stored value is still a plain **string**, so exports, CSV and existing
+clients are unaffected. It is simply always the canonical sorted join of
+registered names: submit `SOSi + Austen` and it is stored as `Austen + SOSi`.
+That canonicalisation is the point — free text had the same pair stored two
+ways.
+
+An unregistered name is a `422` that lists who is known. Register with
+`POST /api/v1/people`; removal is refused while anyone is still assigned.
+On first run the roster is seeded from the owners already in use, splitting
+compound values so it holds people rather than pairs.
+
+Workstream `owner` is deliberately still free text — it is a note about who
+leads an area, not an assignment.
+
 ### Tags
 
 Tags are a **closed vocabulary**. A task may carry at most **4**, and each must
@@ -279,7 +300,7 @@ project already used into that project's scope.
 | `title` | Required on create. Non-empty, ≤ 500 chars. |
 | `status` | `todo`, `in_progress`, `blocked`, `done`, `cancelled`. Default `todo`. |
 | `priority` | `low`, `medium`, `high`. Default `medium`. |
-| `owner` | ≤ 200 chars. Default `TBD`. |
+| `owner` | A **registered assignee**, or several joined with ` + `. Must exist in the roster (`GET /api/v1/people`); `""` means unassigned, which is the default. Matched case-insensitively and stored in a **canonical sorted order**, so `"SOSi + Austen"` and `"Austen + SOSi"` are one value. |
 | `due` | `YYYY-MM-DD` or `""`. Rejects impossible dates like `2026-02-30`. |
 | `workstream` / `milestone` | Must be an id that exists **in this project**, or `""`. |
 | `notes` | Markdown, ≤ 20000 chars. |

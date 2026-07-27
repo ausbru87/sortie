@@ -52,6 +52,12 @@ async function startServer(env = {}) {
     JSON.stringify([{ slug: 'seed', name: 'Seed Project', color: '#7511e2', createdAt: new Date().toISOString(), archived: false }], null, 2)
   );
   fs.writeFileSync(path.join(dir, 'data', 'projects', 'seed.json'), JSON.stringify(SEED_PROJECT, null, 2));
+  // Assignees are a closed roster, so the fixture declares the names its tests
+  // use. Without this every test that sets an owner would 422.
+  fs.writeFileSync(path.join(dir, 'data', 'people.json'), JSON.stringify({
+    people: ['Austen', 'Other', 'x', 'winner', 'loser', 'star', 'owner-a', 'owner-b',
+             'someone else', 'stale', 'dialog test'].map((name) => ({ name })),
+  }, null, 2));
 
   const port = await freePort();
   const child = spawn(process.execPath, [SERVER], {
@@ -406,7 +412,9 @@ describe('tasks', () => {
     assert.equal(r.status, 201);
     assert.equal(r.body.status, 'todo');
     assert.equal(r.body.priority, 'medium');
-    assert.equal(r.body.owner, 'TBD');
+    // Unassigned, not the "TBD" sentinel: TBD is not a person, and assignees
+    // now come from a roster.
+    assert.equal(r.body.owner, '');
     assert.deepEqual(r.body.tags, []);
     assert.deepEqual(r.body.subtasks, []);
   });
@@ -1026,6 +1034,91 @@ describe('moving and copying a task between projects', () => {
     ]);
     assert.equal(r1.status, 201);
     assert.equal(r2.status, 201);
+  });
+});
+
+
+// Assignees are a roster, not free text. The field is routinely plural, and
+// free text let one pair be stored two ways ("Austen + SOSi" / "SOSi + Austen").
+describe('assignee roster', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('the roster lists everyone with a task count', async () => {
+    const r = await s.api('GET', '/people');
+    assert.equal(r.status, 200);
+    const austen = r.body.people.find((p) => p.name === 'Austen');
+    assert.ok(austen, 'seeded from the fixture');
+    assert.equal(typeof austen.tasks, 'number');
+  });
+
+  test('an unregistered assignee is refused, and the error lists who is known', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: 'x', owner: 'Nobody' });
+    assert.equal(r.status, 422);
+    const msg = r.body.error.details[0].message;
+    assert.match(msg, /unknown assignee: "Nobody"/);
+    assert.match(msg, /Known: /);
+  });
+
+  test('a plural assignee is stored in one canonical order', async () => {
+    const a = await s.api('POST', '/projects/seed/tasks', { title: 'pair a', owner: 'Austen + Other' });
+    const b = await s.api('POST', '/projects/seed/tasks', { title: 'pair b', owner: 'Other + Austen' });
+    assert.equal(a.status, 201);
+    assert.equal(b.status, 201);
+    // The whole point: the two spellings collapse to one stored value.
+    assert.equal(a.body.owner, b.body.owner);
+  });
+
+  test('duplicates and spacing in the input are normalised', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: 'dupes', owner: '  Austen+Austen +  Other ' });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.owner.split(' + ').length, 2, 'de-duplicated');
+    assert.ok(r.body.owner.includes('Austen') && r.body.owner.includes('Other'));
+  });
+
+  test('assignee matching is case-insensitive but stores the roster casing', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: 'caps', owner: 'aUsTeN' });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.owner, 'Austen');
+  });
+
+  test('empty means unassigned and is always allowed', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: 'nobody', owner: '' });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.owner, '');
+  });
+
+  test('registering adds to the roster; duplicates conflict', async () => {
+    assert.equal((await s.api('POST', '/people', { name: 'Newbie' })).status, 201);
+    assert.equal((await s.api('POST', '/projects/seed/tasks', { title: 'ok', owner: 'Newbie' })).status, 201);
+    assert.equal((await s.api('POST', '/people', { name: 'newbie' })).status, 409);
+  });
+
+  test('a name may not contain the separator', async () => {
+    const r = await s.api('POST', '/people', { name: 'A + B' });
+    assert.equal(r.status, 422);
+    assert.match(r.body.error.details[0].message, /\+/);
+  });
+
+  test('someone still assigned cannot be deleted', async () => {
+    await s.api('POST', '/people', { name: 'Busy' });
+    await s.api('POST', '/projects/seed/tasks', { title: 'held', owner: 'Busy' });
+    const r = await s.api('DELETE', '/people/Busy');
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, 'still_referenced');
+  });
+
+  test('an unassigned person deletes cleanly', async () => {
+    await s.api('POST', '/people', { name: 'Spare' });
+    assert.equal((await s.api('DELETE', '/people/Spare')).status, 204);
+    assert.ok(!(await s.api('GET', '/people')).body.people.some((p) => p.name === 'Spare'));
+  });
+
+  test('meta advertises the roster so a client need not guess', async () => {
+    const r = await s.api('GET', '/meta');
+    assert.ok(Array.isArray(r.body.people));
+    assert.ok(r.body.people.includes('Austen'));
   });
 });
 

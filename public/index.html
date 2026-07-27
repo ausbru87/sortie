@@ -134,6 +134,7 @@
         <select id="filterMilestone"><option value="">All milestones</option></select>
         <select id="filterTag"><option value="">All tags</option></select>
         <input id="search" type="search" placeholder="Search title/owner/tags/description" />
+        <label class="checkToggle" title="Hide tasks with status Done from the list"><input type="checkbox" id="hideDone" /> Hide done</label>
         <button class="primary" id="addTask">+ Add task</button>
       </div>
 
@@ -234,7 +235,14 @@
           <div class="field"><label>Workstream</label><select name="workstream" id="taskWs"></select></div>
           <div class="field"><label>Milestone</label><select name="milestone" id="taskMs"></select></div>
           <div class="field row2">
-            <div class="field"><label>Owner</label><input name="owner" /></div>
+            <div class="field">
+            <label>Assignee <span class="hint" id="ownerCount"></span></label>
+            <div id="taskOwnerPicker" class="ownerPicker"></div>
+            <div class="tagPickerFoot">
+              <input type="text" id="newPersonName" placeholder="Add person" maxlength="60" />
+              <button type="button" class="ghost" id="newPersonAdd">Add</button>
+            </div>
+          </div>
             <div class="field"><label>Due</label><input name="due" placeholder="2026-01-15" /></div>
           </div>
           <div class="field row2">

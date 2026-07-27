@@ -10,6 +10,8 @@ Node 18+. No `npm install`, no database, no external services.
 - Markdown descriptions, subtasks, filters, search.
 - **Tags are a closed vocabulary** — global or project-scoped, max 4 per task —
   so a typo can no longer mint a new tag.
+- **Assignees come from a roster** and may be plural; the stored value is
+  canonicalised, so one pair cannot be written two ways.
 - Dark and light themes (near-black ink + electric purple accent, Geist typeface).
 - Task states: `todo`, `in_progress`, `blocked`, `done`, `cancelled` (cancellation
   requires a reason).
@@ -78,6 +80,7 @@ Everything lives under **`/api/v1`**. The full reference is
 | `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
 | `GET` | `/api/v1/overview` | Cross-project rollup: totals, per-project counts, what needs attention. |
 | `GET/POST` | `/api/v1/tags` | Global tag vocabulary / register one. |
+| `GET/POST` | `/api/v1/people` | Assignee roster / register someone. |
 | `GET/POST` | `/api/v1/projects` | List (with stats) / create. |
 | `GET/PATCH/DELETE` | `/api/v1/projects/:slug` | Registry entry; rename/recolour/archive; delete. |
 | `GET` | `/api/v1/projects/:slug/state` | The whole project document, with an `ETag`. |

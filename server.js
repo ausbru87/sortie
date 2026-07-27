@@ -38,6 +38,7 @@ const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
 const EXPORTS_DIR = process.env.EXPORTS_DIR ? path.resolve(process.env.EXPORTS_DIR) : path.join(ROOT, 'exports');
 const REGISTRY_FILE = path.join(DATA_DIR, 'registry.json');
 const GLOBAL_TAGS_FILE = path.join(DATA_DIR, 'tags.json');
+const PEOPLE_FILE = path.join(DATA_DIR, 'people.json');
 const LEGACY_DATA_FILE = path.join(DATA_DIR, 'project.json'); // pre-multi-project, read once
 const OPENAPI_FILE = path.join(ROOT, 'openapi.yaml');
 
@@ -64,6 +65,15 @@ const DEFAULT_COLOR = '#7511e2';
 // globally (data/tags.json, shared by every project) or in its own project
 // document. Free text is what produced 44 distinct tags across 67 tasks, 18 of
 // them used exactly once.
+// Assignees come from a registry rather than free text. The field is routinely
+// plural ("Austen + SOSi"), and free text let the same pair be stored two ways
+// -- "Austen + SOSi" and "SOSi + Austen" both existed. Storage stays a STRING so
+// exports, CSV and every existing client are untouched; it is just always the
+// canonical sorted join of registered people.
+const OWNER_SEP = ' + ';
+const MAX_PERSON_NAME = 60;
+const PERSON_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/;
+
 const MAX_TAGS_PER_TASK = 4;
 const MAX_TAG_NAME = 40;
 const TAG_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]*$/;
@@ -302,7 +312,7 @@ function buildTask(input, existing, data) {
   const base = existing || {
     status: 'todo',
     priority: 'medium',
-    owner: 'TBD',
+    owner: '',
     notes: '',
     tags: [],
     subtasks: [],
@@ -319,9 +329,23 @@ function buildTask(input, existing, data) {
     else t.title = title;
   }
 
-  for (const [field, max] of [['owner', 200], ['notes', 20000]]) {
-    const v = optionalString(errs, input, field, { max });
-    if (v !== undefined) t[field] = v;
+  const notes = optionalString(errs, input, 'notes', { max: 20000 });
+  if (notes !== undefined) t.notes = notes;
+
+  if (input.owner != null) {
+    const raw = optionalString(errs, input, 'owner', { max: 200 });
+    if (raw !== undefined) {
+      const c = canonicalOwner(raw);
+      if (c.unknown) {
+        const roster = loadPeople().map((p) => p.name);
+        errs.add('owner', 'unknown assignee' + (c.unknown.length > 1 ? 's' : '') + ': ' +
+          c.unknown.map((x) => '"' + x + '"').join(', ') +
+          '. Known: ' + (roster.join(', ') || '(none registered)') +
+          '. Register one via POST /api/v1/people, or use "" for unassigned.');
+      } else {
+        t.owner = c.value;
+      }
+    }
   }
 
   const status = optionalEnum(errs, input, 'status', STATUSES);
@@ -682,6 +706,57 @@ function suggestTag(name, vocab) {
   return best;
 }
 
+function loadPeople() {
+  if (!fs.existsSync(PEOPLE_FILE)) return [];
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8'));
+  } catch (e) {
+    throw new ApiError(500, 'people_corrupt', 'data/people.json is not valid JSON: ' + e.message);
+  }
+  const list = Array.isArray(raw) ? raw : (Array.isArray(raw.people) ? raw.people : []);
+  return list.map((x) => (typeof x === 'string' ? { name: x } : x))
+             .filter((x) => x && typeof x.name === 'string');
+}
+
+function savePeople(list) {
+  writeFileAtomic(PEOPLE_FILE, JSON.stringify({ people: list }, null, 2) + '\n');
+}
+
+const personKey = (n) => String(n).trim().toLowerCase();
+
+/** Split an owner string into its parts, however it was written. */
+function splitOwner(value) {
+  return String(value == null ? '' : value)
+    .split(/\s*\+\s*/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Normalise an owner string to the canonical sorted join of registered people.
+ * Returns { value } or { unknown: [...] }. Sorting is what collapses
+ * "SOSi + Austen" and "Austen + SOSi" into one stored value.
+ */
+function canonicalOwner(value) {
+  const parts = splitOwner(value);
+  if (!parts.length) return { value: '' };
+  const known = new Map(loadPeople().map((p) => [personKey(p.name), p.name]));
+  const unknown = [];
+  const seen = new Set();
+  const out = [];
+  for (const part of parts) {
+    const canon = known.get(personKey(part));
+    if (!canon) { unknown.push(part); continue; }
+    if (seen.has(personKey(canon))) continue;
+    seen.add(personKey(canon));
+    out.push(canon);
+  }
+  if (unknown.length) return { unknown };
+  out.sort((a, b) => a.localeCompare(b));
+  return { value: out.join(OWNER_SEP) };
+}
+
 function loadRegistry() {
   if (!fs.existsSync(REGISTRY_FILE)) return [];
   let raw;
@@ -875,6 +950,38 @@ const UNIVERSAL_TAG_SEED = [
 // Project tags are seeded by normalizeProjectData from the tags each project
 // already uses; this promotes the universal ones out of project scope so they
 // are not duplicated, and persists the result.
+function seedPeopleIfNeeded() {
+  if (fs.existsSync(PEOPLE_FILE)) return;
+  const seen = new Map();
+  for (const entry of loadRegistry()) {
+    let data;
+    try { data = loadProject(entry.slug); } catch (e) { continue; }
+    for (const t of data.tasks) {
+      for (const part of splitOwner(t.owner)) {
+        // "Austen + SOSi" seeds two people, not one compound entry.
+        if (!seen.has(personKey(part))) seen.set(personKey(part), part);
+      }
+    }
+  }
+  const people = Array.from(seen.values()).sort((a, b) => a.localeCompare(b)).map((name) => ({ name }));
+  savePeople(people);
+
+  // Re-canonicalise every stored owner so the two spellings of a pair collapse.
+  let fixed = 0;
+  for (const entry of loadRegistry()) {
+    let data;
+    try { data = loadProject(entry.slug); } catch (e) { continue; }
+    let dirty = false;
+    for (const t of data.tasks) {
+      const c = canonicalOwner(t.owner);
+      if (!c.unknown && c.value !== (t.owner || '')) { t.owner = c.value; dirty = true; fixed += 1; }
+    }
+    if (dirty) persistProject(entry.slug, data);
+  }
+  console.log('[people] seeded ' + people.length + ' from existing owners (' +
+    people.map((p) => p.name).join(', ') + '); ' + fixed + ' owner value(s) canonicalised');
+}
+
 function seedTagRegistriesIfNeeded() {
   if (fs.existsSync(GLOBAL_TAGS_FILE)) return;
   const globals = UNIVERSAL_TAG_SEED.map(([name, description]) => ({ name, description }));
@@ -1951,6 +2058,81 @@ async function getOverview(req, res) {
   });
 }
 
+
+// GET /api/v1/people — the assignee roster, with how many tasks each holds.
+async function listPeople(req, res) {
+  const counts = new Map();
+  for (const p of loadRegistry()) {
+    let data;
+    try { data = loadProject(p.slug); } catch (e) { continue; }
+    for (const t of data.tasks) {
+      for (const part of splitOwner(t.owner)) {
+        const k = personKey(part);
+        counts.set(k, (counts.get(k) || 0) + 1);
+      }
+    }
+  }
+  const people = loadPeople()
+    .map((x) => ({ ...x, tasks: counts.get(personKey(x.name)) || 0 }))
+    .sort((a, b) => b.tasks - a.tasks || a.name.localeCompare(b.name));
+  sendJson(res, 200, { people, total: people.length });
+}
+
+// POST /api/v1/people
+async function createPerson(req, res) {
+  const body = await readBody(req);
+  const errs = new FieldErrors();
+  const name = String(body.name == null ? '' : body.name).trim();
+  if (!name) errs.add('name', 'is required');
+  else if (name.length > MAX_PERSON_NAME) errs.add('name', 'must be at most ' + MAX_PERSON_NAME + ' characters');
+  // Check the separator first: "+" also fails the charset rule, and the generic
+  // message would bury the actual reason.
+  else if (name.includes('+')) errs.add('name', 'may not contain "+", which separates multiple assignees');
+  else if (!PERSON_NAME_RE.test(name)) errs.add('name', 'may contain only letters, digits, spaces, dots, hyphens and underscores');
+  const description = optionalString(errs, body, 'description', { max: 200 });
+  errs.throwIfAny();
+
+  const person = await withLock('::people', async () => {
+    const list = loadPeople();
+    if (list.some((x) => personKey(x.name) === personKey(name))) {
+      throw new ApiError(409, 'person_exists', '"' + name + '" is already in the roster');
+    }
+    const created = description ? { name, description } : { name };
+    list.push(created);
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    savePeople(list);
+    return created;
+  });
+  sendJson(res, 201, Object.assign({ tasks: 0 }, person),
+    { Location: API_BASE + '/people/' + encodeURIComponent(person.name) });
+}
+
+// DELETE /api/v1/people/:name — refused while anyone is still assigned.
+async function deletePerson(req, res, { name }) {
+  await withLock('::people', async () => {
+    const list = loadPeople();
+    const idx = list.findIndex((x) => personKey(x.name) === personKey(name));
+    if (idx === -1) throw notFound('no such person: ' + name);
+    const held = [];
+    for (const p of loadRegistry()) {
+      let data;
+      try { data = loadProject(p.slug); } catch (e) { continue; }
+      for (const t of data.tasks) {
+        if (splitOwner(t.owner).some((x) => personKey(x) === personKey(name))) held.push(p.slug + '/' + t.id);
+      }
+    }
+    if (held.length) {
+      throw new ApiError(409, 'still_referenced',
+        '"' + name + '" is still assigned to ' + held.length + ' task(s): ' +
+        held.slice(0, 10).join(', ') + (held.length > 10 ? ', …' : '') + '. Reassign them first.');
+    }
+    list.splice(idx, 1);
+    savePeople(list);
+  });
+  res.writeHead(204);
+  res.end();
+}
+
 // GET /api/v1/meta — enums and limits, so a client never hardcodes them.
 async function getMeta(req, res) {
   sendJson(res, 200, {
@@ -1962,7 +2144,8 @@ async function getMeta(req, res) {
     taskPriorities: PRIORITIES,
     riskImpacts: RISK_IMPACTS,
     riskStatuses: RISK_STATUSES,
-    limits: { maxBodyBytes: MAX_BODY_BYTES },
+    people: loadPeople().map((p) => p.name),
+    limits: { maxBodyBytes: MAX_BODY_BYTES, maxTagsPerTask: MAX_TAGS_PER_TASK },
   });
 }
 
@@ -1975,6 +2158,8 @@ const COLLECTION_NAMES = Object.keys(COLLECTIONS).join('|');
 const ROUTES = [
   { re: /^\/meta$/,                                  GET: getMeta },
   { re: /^\/overview$/,                              GET: getOverview },
+  { re: /^\/people$/,                                GET: listPeople, POST: createPerson },
+  { re: /^\/people\/([^/]+)$/,                        params: ['name'], DELETE: deletePerson },
   { re: /^\/tags$/,                                  GET: listGlobalTags, POST: createGlobalTag },
   { re: /^\/tags\/([^/]+)$/,                          params: ['name'], PATCH: updateGlobalTag, DELETE: deleteGlobalTag },
   { re: /^\/projects$/,                              GET: listProjects, POST: createProject },
@@ -2083,6 +2268,7 @@ const server = http.createServer((req, res) => {
 if (require.main === module) {
   migrateLegacyIfNeeded();
   seedTagRegistriesIfNeeded();
+  seedPeopleIfNeeded();
   try {
     loadRegistry().forEach((p) => {
       try {

@@ -12,6 +12,8 @@ let tagFilterText = '';
 let tagShowAll = false;
 const TAG_VISIBLE_CAP = 10;
 let VOCAB = { tags: [] };  // tag vocabulary available to the current project
+let PEOPLE = [];           // assignee roster
+let editingOwners = [];    // assignees selected in the open task dialog
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs, ...kids) => {
@@ -369,9 +371,12 @@ function buildStatusPatch(newStatus, task) {
 function renderTasks() {
   const tb = $('#taskRows');
   tb.innerHTML = '';
-  const rows = filteredTasks();
+  const hideDone = $('#hideDone') && $('#hideDone').checked;
+  const rows = filteredTasks().filter((t) => !hideDone || t.status !== 'done');
   if (!rows.length) {
-    tb.append(el('tr', {}, el('td', { colspan: '9', class: 'muted' }, 'No tasks match the current filters.')));
+    const why = hideDone ? 'No tasks match the current filters (done tasks are hidden).'
+                         : 'No tasks match the current filters.';
+    tb.append(el('tr', {}, el('td', { colspan: '9', class: 'muted' }, why)));
     return;
   }
   rows.forEach((t) => {
@@ -712,7 +717,6 @@ function openTaskDialog(task) {
     f.milestone.value = task.milestone || '';
     syncSelectTitle($('#taskWs'));
     syncSelectTitle($('#taskMs'));
-    f.owner.value = task.owner || '';
     f.due.value = task.due || '';
     f.priority.value = task.priority || 'medium';
     f.status.value = task.status || 'todo';
@@ -722,6 +726,8 @@ function openTaskDialog(task) {
     $('#cancelledReason').value = '';
   }
   editingTags = task && Array.isArray(task.tags) ? task.tags.slice() : [];
+  editingOwners = task ? splitOwner(task.owner) : [];
+  renderOwnerPicker();
   tagFilterText = '';
   tagShowAll = false;
   if ($('#tagFilter')) $('#tagFilter').value = '';
@@ -871,6 +877,17 @@ function wire() {
   $('#tagFilter').addEventListener('input', (e) => { tagFilterText = e.target.value; renderTagPicker(); });
   $('#tagShowAll').addEventListener('click', () => { tagShowAll = !tagShowAll; renderTagPicker(); });
 
+  $('#newPersonAdd').addEventListener('click', addPersonFromPicker);
+  $('#newPersonName').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); addPersonFromPicker(); }
+  });
+
+  $('#hideDone').checked = localStorage.getItem('tracker.hideDone') === '1';
+  $('#hideDone').addEventListener('change', (e) => {
+    localStorage.setItem('tracker.hideDone', e.target.checked ? '1' : '0');
+    renderTasks();
+  });
+
   $('#newTagAdd').addEventListener('click', addTagFromPicker);
   $('#newTagName').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); addTagFromPicker(); }
@@ -901,7 +918,7 @@ function wire() {
       title: f.title.value.trim(),
       workstream: f.workstream.value,
       milestone: f.milestone.value,
-      owner: f.owner.value.trim(),
+      owner: editingOwners.join(OWNER_SEP),
       due: f.due.value.trim(),
       priority: f.priority.value,
       status,
@@ -930,7 +947,7 @@ function wire() {
     const f = e.target;
     const payload = {
       name: f.name.value.trim(),
-      owner: f.owner.value.trim(),
+      owner: editingOwners.join(OWNER_SEP),
       purpose: f.purpose.value.trim(),
     };
     try {
@@ -1331,6 +1348,59 @@ async function loadVocabulary() {
     VOCAB = { tags: [] };
     console.warn('could not load tag vocabulary:', err.message);
   }
+  try {
+    PEOPLE = (await api('GET', 'people')).people;
+  } catch (err) {
+    PEOPLE = [];
+    console.warn('could not load the assignee roster:', err.message);
+  }
+}
+
+// Assignees are a registry, not free text, and the field is routinely plural.
+// The stored value is a canonical sorted join, which the server produces -- we
+// just send the set.
+const OWNER_SEP = ' + ';
+const splitOwner = (v) => String(v || '').split(/\s*\+\s*/).map((x) => x.trim()).filter(Boolean);
+
+function renderOwnerPicker() {
+  const wrap = $('#taskOwnerPicker');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const count = $('#ownerCount');
+  if (count) count.textContent = editingOwners.length ? editingOwners.length + ' selected' : 'unassigned';
+
+  if (!PEOPLE.length) {
+    wrap.append(el('span', { class: 'muted' }, 'Nobody registered yet. Add someone below.'));
+    return;
+  }
+  const chosen = new Set(editingOwners.map((x) => x.toLowerCase()));
+  PEOPLE.forEach((p) => {
+    const on = chosen.has(p.name.toLowerCase());
+    const chip = el('button', {
+      type: 'button',
+      class: 'tagChip' + (on ? ' isOn' : ''),
+      title: (p.description ? p.description + ' — ' : '') + p.tasks + ' task' + (p.tasks === 1 ? '' : 's'),
+    }, p.name);
+    chip.onclick = () => {
+      if (on) editingOwners = editingOwners.filter((x) => x.toLowerCase() !== p.name.toLowerCase());
+      else editingOwners.push(p.name);
+      renderOwnerPicker();
+    };
+    wrap.append(chip);
+  });
+}
+
+async function addPersonFromPicker() {
+  const input = $('#newPersonName');
+  const name = input.value.trim();
+  if (!name) { input.focus(); return; }
+  try {
+    await api('POST', 'people', { name });
+    input.value = '';
+    await loadVocabulary();
+    editingOwners.push(name);
+    renderOwnerPicker();
+  } catch (err) { alert(err.message); }
 }
 
 function renderTagPicker() {
