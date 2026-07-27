@@ -81,7 +81,7 @@
 
     <section class="cards" id="cards"></section>
 
-    <section class="section">
+    <section class="section" id="tasksSection">
       <div class="section-head">
         <h2>Tasks</h2>
         <div class="viewToggle" id="viewToggle">
@@ -233,6 +233,24 @@
         <div class="field"><label>Mitigation</label><textarea name="mitigation" rows="3"></textarea></div>
       </div>
       <div class="dlg-foot">
+        <button type="button" class="ghost" data-close>Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="wsDlg">
+    <form method="dialog" id="wsForm">
+      <div class="dlg-head" id="wsDlgTitle">Workstream</div>
+      <div class="dlg-body">
+        <div class="dlgStats" id="wsStats"></div>
+        <div class="field"><label>Name</label><input name="name" required /></div>
+        <div class="field"><label>Owner</label><input name="owner" placeholder="TBD" /></div>
+        <div class="field"><label>Purpose</label><textarea name="purpose" rows="3"></textarea></div>
+      </div>
+      <div class="dlg-foot">
+        <button type="button" class="linkish dlgDanger" id="wsDelete">Delete</button>
+        <button type="button" class="ghost" id="wsGoTasks">Go to workstream tasks</button>
         <button type="button" class="ghost" data-close>Cancel</button>
         <button type="submit" class="primary">Save</button>
       </div>

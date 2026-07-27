@@ -503,12 +503,15 @@ function renderWorkstreams() {
   const tb = $('#wsRows');
   tb.innerHTML = '';
   STATE.workstreams.forEach((w) => {
-    tb.append(el('tr', {},
+    const row = el('tr', { class: 'clickableRow', tabindex: '0', title: 'Open ' + w.id },
       el('td', {}, w.id),
       el('td', {}, el('div', {}, w.name), el('div', { class: 'ws-owner' }, w.purpose)),
       el('td', {}, w.owner || 'TBD'),
       el('td', { class: 'right' }, countDone((t) => t.workstream === w.id))
-    ));
+    );
+    row.onclick = () => openWorkstreamDialog(w);
+    row.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openWorkstreamDialog(w); } };
+    tb.append(row);
   });
 }
 
@@ -530,8 +533,7 @@ function renderRisks() {
   tb.innerHTML = '';
   STATE.risks.forEach((r) => {
     const actions = el('td', { class: 'right' });
-    const del = el('button', { class: 'linkish', style: 'color:var(--blocked)' }, 'Delete');
-    del.onclick = async () => { if (confirm('Delete risk ' + r.id + '?')) { await papi('DELETE', 'risks/' + r.id); refresh(); } };
+    const del = el('button', { class: 'linkish dlgDanger' }, 'Delete');
     const statusSel = el('select', {});
     ['open', 'mitigating', 'closed'].forEach((s) => {
       const o = el('option', { value: s }, s);
@@ -539,15 +541,25 @@ function renderRisks() {
       statusSel.append(o);
     });
     statusSel.onchange = async () => { await papi('PATCH', 'risks/' + r.id, { status: statusSel.value }); refresh(); };
+    // The row opens the risk; the inline status select and Delete must not also
+    // trigger it.
+    statusSel.onclick = stopClick;
+    del.onclick = async (e) => {
+      stopClick(e);
+      if (confirm('Delete risk ' + r.id + '?')) { await papi('DELETE', 'risks/' + r.id); refresh(); }
+    };
     actions.append(del);
-    tb.append(el('tr', {},
+    const row = el('tr', { class: 'clickableRow', tabindex: '0', title: 'Open ' + r.id },
       el('td', {}, r.id),
       el('td', {}, r.risk),
       el('td', {}, pill('pri', r.impact || 'medium', r.impact || 'medium')),
       el('td', { class: 'muted' }, r.mitigation || ''),
       el('td', {}, statusSel),
       actions
-    ));
+    );
+    row.onclick = () => openRiskDialog(r);
+    row.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRiskDialog(r); } };
+    tb.append(row);
   });
 }
 
@@ -644,9 +656,56 @@ function openRiskDialog(risk) {
   const dlg = $('#riskDlg');
   const f = $('#riskForm');
   editingRiskId = risk ? risk.id : null;
-  $('#riskDlgTitle').textContent = risk ? 'Edit risk ' + risk.id : 'Add risk';
+  $('#riskDlgTitle').textContent = risk ? 'Risk ' + risk.id : 'Add risk';
   f.reset();
+  // Populate when editing. This was missing: the dialog reset the form and then
+  // showed it blank, so the edit path could only ever have blanked the record.
+  if (risk) {
+    f.risk.value = risk.risk || '';
+    f.impact.value = risk.impact || 'medium';
+    f.status.value = risk.status || 'open';
+    f.mitigation.value = risk.mitigation || '';
+  }
   dlg.showModal();
+}
+
+let editingWsId = null;
+
+function openWorkstreamDialog(w) {
+  const dlg = $('#wsDlg');
+  const f = $('#wsForm');
+  editingWsId = w.id;
+  $('#wsDlgTitle').textContent = 'Workstream ' + w.id;
+  f.reset();
+  f.name.value = w.name || '';
+  f.owner.value = w.owner || '';
+  f.purpose.value = w.purpose || '';
+
+  // Show what is actually in this workstream, so the dialog answers "how is it
+  // going" as well as "what is it called".
+  const mine = STATE.tasks.filter((t) => t.workstream === w.id);
+  const done = mine.filter((t) => t.status === 'done').length;
+  const blocked = mine.filter((t) => t.status === 'blocked').length;
+  const stats = $('#wsStats');
+  stats.innerHTML = '';
+  stats.append(
+    el('span', { class: 'dlgStat' }, mine.length + ' task' + (mine.length === 1 ? '' : 's')),
+    el('span', { class: 'dlgStat' }, done + ' done'),
+    blocked ? el('span', { class: 'dlgStat tone-blocked' }, blocked + ' blocked') : ''
+  );
+  $('#wsGoTasks').disabled = mine.length === 0;
+  $('#wsGoTasks').textContent = mine.length
+    ? 'Go to workstream tasks'
+    : 'No tasks in this workstream';
+  dlg.showModal();
+}
+
+// Filter the task list to one workstream and take the user there.
+function goToWorkstreamTasks(id) {
+  $('#filterWs').value = id;
+  renderTasks();
+  renderBoard();
+  $('#tasksSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function wire() {
@@ -722,6 +781,39 @@ function wire() {
       else await papi('POST', 'tasks', payload);
       refresh();
     } catch (err) { alert(err.message); }
+  });
+
+  $('#wsForm').addEventListener('submit', async (e) => {
+    const f = e.target;
+    const payload = {
+      name: f.name.value.trim(),
+      owner: f.owner.value.trim(),
+      purpose: f.purpose.value.trim(),
+    };
+    try {
+      await papi('PATCH', 'workstreams/' + editingWsId, payload);
+      refresh();
+    } catch (err) { alert(err.message); }
+  });
+
+  $('#wsGoTasks').addEventListener('click', () => {
+    const id = editingWsId;
+    $('#wsDlg').close();
+    goToWorkstreamTasks(id);
+  });
+
+  $('#wsDelete').addEventListener('click', async () => {
+    const id = editingWsId;
+    if (!confirm('Delete workstream ' + id + '?')) return;
+    try {
+      await papi('DELETE', 'workstreams/' + id);
+      $('#wsDlg').close();
+      refresh();
+    } catch (err) {
+      // The API refuses with 409 still_referenced while tasks point at it, and
+      // names them. Surface that instead of a bare failure.
+      alert(err.message);
+    }
   });
 
   $('#riskForm').addEventListener('submit', async (e) => {

@@ -617,3 +617,26 @@ a.statTileLink:focus-visible { outline: 2px solid var(--accent-soft); outline-of
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* --- clickable table rows + dialog detail header --------------------
+   Workstream and risk rows open a detail dialog. The affordance has to be
+   visible without adding an "edit" column to every row. */
+.clickableRow { cursor: pointer; }
+.clickableRow:hover { background: var(--hover-tint); }
+.clickableRow:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: -2px; }
+
+.dlgStats { display: flex; flex-wrap: wrap; gap: 8px; }
+.dlgStat {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.dlgStat.tone-blocked { color: var(--blocked); border-color: color-mix(in srgb, var(--blocked) 45%, transparent); }
+
+/* Destructive action sits left of the confirming actions. */
+.dlg-foot .dlgDanger { margin-right: auto; }
+.dlgDanger { color: var(--blocked); }
+.dlg-foot button:disabled { opacity: 0.45; cursor: not-allowed; }
