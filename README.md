@@ -108,9 +108,14 @@ is stable and `details` lists every invalid field on a `422`.
   "status": "in_progress",
   "notes": "**Markdown** description.",
   "tags": ["airgap", "critical"],
-  "subtasks": [{ "id": "ST...", "text": "step 1", "done": true }]
+  "subtasks": [{ "id": "ST7", "text": "step 1", "notes": "optional detail", "done": true }]
 }
 ```
+
+A subtask is a one-line `text` title (whitespace runs are collapsed on write, so
+it stays one line) plus optional `notes` detail. In the UI a subtask shows as a
+single line whatever its length; click it to expand and edit the title and the
+description.
 
 Cancelled tasks additionally carry `cancelledReason` (required by the API; the UI
 prompts for it). The field is cleared automatically when a cancelled task moves

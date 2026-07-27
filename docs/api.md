@@ -220,7 +220,7 @@ tasks first. This keeps the Markdown/CSV exports free of dangling references.
   "status": "in_progress",
   "notes": "**Markdown** description.",
   "tags": ["airgap", "critical"],
-  "subtasks": [{ "id": "ST7", "text": "step 1", "done": true }]
+  "subtasks": [{ "id": "ST7", "text": "step 1", "notes": "optional detail", "done": true }]
 }
 ```
 
@@ -234,7 +234,7 @@ tasks first. This keeps the Markdown/CSV exports free of dangling references.
 | `workstream` / `milestone` | Must be an id that exists **in this project**, or `""`. |
 | `notes` | Markdown, ≤ 20000 chars. |
 | `tags` | Array of strings, or a comma-separated string. De-duplicated case-insensitively; original casing of the first occurrence is kept. |
-| `subtasks` | ≤ 500 entries, each `text` non-empty and ≤ 2000 chars. Ids are assigned server-side. |
+| `subtasks` | ≤ 500 entries. Each has a one-line `text` title (≤ 500 chars; whitespace runs are collapsed on write) and optional `notes` detail (≤ 2000 chars, omitted when empty). Ids are assigned server-side. |
 | `cancelledReason` | **Required** when `status` is `cancelled`. Removed automatically when the task leaves `cancelled`. |
 
 ### Risk

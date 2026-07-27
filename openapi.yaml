@@ -962,7 +962,16 @@ components:
       required: [id, text, done]
       properties:
         id: { type: string, readOnly: true }
-        text: { type: string }
+        text:
+          type: string
+          maxLength: 500
+          description: |
+            One-line title. Whitespace runs (including newlines) are collapsed
+            to single spaces on write, so this is always a single line.
+        notes:
+          type: string
+          maxLength: 2000
+          description: Optional detail. Omitted entirely when empty.
         done: { type: boolean }
 
     Task:
@@ -1016,12 +1025,14 @@ components:
             - type: string
         subtasks:
           type: array
+          maxItems: 500
           items:
             type: object
             required: [text]
             properties:
               id: { type: string }
-              text: { type: string }
+              text: { type: string, maxLength: 500 }
+              notes: { type: string, maxLength: 2000 }
               done: { type: boolean }
 
     Risk:

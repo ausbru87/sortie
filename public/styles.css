@@ -723,3 +723,82 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
   header { padding-top: max(12px, env(safe-area-inset-top)); }
   body { overscroll-behavior-y: none; }  /* no rubber-band on the whole app */
 }
+
+/* --- subtasks -------------------------------------------------------
+   A subtask is a one-line title plus optional detail. Collapsed it is
+   always exactly one line however long the text is; expanding turns the
+   row into an editor for both the title and the description. Before
+   this, a long subtask wrapped into a paragraph and pulled the checkbox
+   and Remove button out of line with it. */
+.subtaskRow { flex-direction: column; align-items: stretch; gap: 8px; }
+.subtaskHead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.subtaskHead input[type=checkbox] { flex: 0 0 auto; accent-color: var(--accent); }
+
+.subtaskText {
+  flex: 1;
+  min-width: 0;              /* required, or the flex item refuses to shrink */
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: text;
+}
+.subtaskText.done { text-decoration: line-through; color: var(--muted); }
+
+.subtaskTitleInput {
+  flex: 1;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: var(--r-control);
+  padding: 6px 8px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.subtaskNotes {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: var(--r-control);
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  resize: vertical;
+  width: 100%;
+}
+/* Collapsed preview of the description: two lines, then fade out. */
+.subtaskNotesPeek {
+  font-size: 12px;
+  color: var(--muted);
+  padding-left: 28px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* Marks a collapsed subtask that has a description worth opening. */
+.subtaskHasNotes { flex: 0 0 auto; color: var(--accent-soft); font-size: 13px; line-height: 1; }
+
+.subtaskToggle {
+  flex: 0 0 auto;
+  appearance: none;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 4px 6px;
+  transform: rotate(90deg);
+  transition: transform .12s ease;
+}
+.subtaskToggle.isOpen { transform: rotate(-90deg); color: var(--accent-soft); }
+.subtaskToggle:hover { color: var(--ink); }
+.subtaskRemove { flex: 0 0 auto; }
+.subtaskRow.isOpen { border-color: var(--accent-soft); }
+
+@media (max-width: 760px) {
+  /* Keep the row one line on a phone: the label is the thing that has to fit. */
+  .subtaskRemove { font-size: 12px; }
+  .subtaskNotesPeek { padding-left: 0; }
+}

@@ -60,7 +60,12 @@ const RISK_IMPACTS = ['low', 'medium', 'high'];
 const RISK_STATUSES = ['open', 'mitigating', 'closed'];
 const DEFAULT_COLOR = '#7511e2';
 const MAX_SUBTASKS = 500;
-const MAX_SUBTASK_TEXT = 2000;
+// A subtask is a one-line title plus optional detail. The title cap is set
+// above the longest that already exists (231 chars at the time of writing) so
+// no stored subtask becomes unsaveable -- a lower cap would make an unrelated
+// edit to its parent task fail validation. Anything longer belongs in `notes`.
+const MAX_SUBTASK_TEXT = 500;
+const MAX_SUBTASK_NOTES = 2000;
 
 // Slugs are filesystem paths, so the format is enforced everywhere a slug is
 // accepted. This is the fix for the pre-v1 `cloneFrom` hole, where an arbitrary
@@ -248,19 +253,35 @@ function sanitizeSubtasks(errs, input, data) {
       errs.add('subtasks[' + i + ']', 'must be an object');
       return;
     }
-    const text = String(raw.text == null ? '' : raw.text).trim();
+    // The title is a single line by definition: collapse any whitespace run,
+    // including newlines, rather than rejecting it. Pasting a wrapped line
+    // should give a tidy title, not a validation error.
+    const text = String(raw.text == null ? '' : raw.text).replace(/\s+/g, ' ').trim();
     if (!text) {
       errs.add('subtasks[' + i + '].text', 'is required');
       return;
     }
     if (text.length > MAX_SUBTASK_TEXT) {
-      errs.add('subtasks[' + i + '].text', 'must be at most ' + MAX_SUBTASK_TEXT + ' characters');
+      errs.add('subtasks[' + i + '].text',
+        'must be at most ' + MAX_SUBTASK_TEXT + ' characters; put longer detail in notes');
+      return;
+    }
+    if (raw.notes != null && typeof raw.notes !== 'string') {
+      errs.add('subtasks[' + i + '].notes', 'must be a string');
+      return;
+    }
+    const notes = String(raw.notes == null ? '' : raw.notes).trim();
+    if (notes.length > MAX_SUBTASK_NOTES) {
+      errs.add('subtasks[' + i + '].notes', 'must be at most ' + MAX_SUBTASK_NOTES + ' characters');
       return;
     }
     let id = raw.id ? String(raw.id) : allocateId(data, 'subtask');
     while (used.has(id)) id = allocateId(data, 'subtask');
     used.add(id);
-    out.push({ id, text, done: !!raw.done });
+    // Omit empty notes so subtasks that have none stay exactly as they were.
+    const st = { id, text, done: !!raw.done };
+    if (notes) st.notes = notes;
+    out.push(st);
   });
   return out;
 }

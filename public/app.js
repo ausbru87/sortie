@@ -6,6 +6,7 @@ let STATE = { workstreams: [], milestones: [], tasks: [], risks: [], meta: {} };
 let PROJECTS = [];
 let CURRENT_SLUG = localStorage.getItem('tracker.project') || null;
 let currentView = localStorage.getItem('tracker.view') === 'board' ? 'board' : 'list';
+const expandedSubtasks = new Set();
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs, ...kids) => {
@@ -582,13 +583,61 @@ function renderSubtaskList() {
     return;
   }
   editingSubtasks.forEach((s, idx) => {
-    const cb = el('input', { type: 'checkbox' });
+    const open = expandedSubtasks.has(s.id || String(idx));
+    const key = s.id || String(idx);
+
+    const cb = el('input', { type: 'checkbox', title: 'Done' });
     cb.checked = !!s.done;
     cb.onchange = () => { s.done = cb.checked; renderSubtaskList(); };
-    const text = el('span', { class: 'subtaskText' + (s.done ? ' done' : '') }, s.text);
-    const rm = el('button', { type: 'button', class: 'linkish' }, 'Remove');
-    rm.onclick = () => { editingSubtasks.splice(idx, 1); renderSubtaskList(); };
-    wrap.append(el('div', { class: 'subtaskRow' }, cb, text, rm));
+
+    // Collapsed: one line, ellipsed. Expanded: edit the title and the detail.
+    // Long subtasks used to wrap the row into a paragraph and drag the
+    // checkbox and Remove button out of alignment with it.
+    const toggle = el('button', {
+      type: 'button',
+      class: 'subtaskToggle' + (open ? ' isOpen' : ''),
+      title: open ? 'Collapse' : 'Expand',
+      'aria-expanded': open ? 'true' : 'false',
+    }, '\u203A');
+    toggle.onclick = () => {
+      if (open) expandedSubtasks.delete(key); else expandedSubtasks.add(key);
+      renderSubtaskList();
+    };
+
+    const rm = el('button', { type: 'button', class: 'linkish subtaskRemove' }, 'Remove');
+    rm.onclick = () => {
+      editingSubtasks.splice(idx, 1);
+      expandedSubtasks.delete(key);
+      renderSubtaskList();
+    };
+
+    const head = el('div', { class: 'subtaskHead' }, cb);
+    if (open) {
+      const title = el('input', { type: 'text', class: 'subtaskTitleInput', maxlength: '500', value: '' });
+      title.value = s.text || '';
+      title.oninput = () => { s.text = title.value; };
+      head.append(title);
+    } else {
+      const span = el('span', { class: 'subtaskText' + (s.done ? ' done' : ''), title: s.text }, s.text);
+      span.onclick = () => { expandedSubtasks.add(key); renderSubtaskList(); };
+      head.append(span);
+      if (s.notes) head.append(el('span', { class: 'subtaskHasNotes', title: 'Has a description' }, '\u00B6'));
+    }
+    head.append(toggle, rm);
+
+    const row = el('div', { class: 'subtaskRow' + (open ? ' isOpen' : '') }, head);
+    if (open) {
+      const notes = el('textarea', {
+        class: 'subtaskNotes', rows: '3', maxlength: '2000',
+        placeholder: 'Description (optional) — detail that does not belong in the title',
+      });
+      notes.value = s.notes || '';
+      notes.oninput = () => { s.notes = notes.value; };
+      row.append(notes);
+    } else if (s.notes) {
+      row.append(el('div', { class: 'subtaskNotesPeek' }, s.notes));
+    }
+    wrap.append(row);
   });
 }
 
@@ -620,6 +669,7 @@ function openTaskDialog(task) {
   fillSelect($('#taskMs'), STATE.milestones, '(none)');
   editingTaskId = task ? task.id : null;
   editingSubtasks = task && Array.isArray(task.subtasks) ? task.subtasks.map((s) => Object.assign({}, s)) : [];
+  expandedSubtasks.clear();
   $('#taskDlgTitle').textContent = task ? 'Task ' + task.id : 'Add task';
   f.reset();
   if (task) {
@@ -749,6 +799,14 @@ function wire() {
     e.preventDefault();
     b.closest('dialog').close();
   }));
+
+  // Click the backdrop to dismiss, discarding edits. A <dialog>'s ::backdrop is
+  // not a separate element -- clicks on it report the dialog itself as the
+  // target, while anything inside reports a descendant. close() does not submit
+  // the form, so nothing is saved, which matches Escape's existing behaviour.
+  document.querySelectorAll('dialog').forEach((dlg) => {
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  });
 
   $('#taskForm').addEventListener('submit', async (e) => {
     const f = e.target;

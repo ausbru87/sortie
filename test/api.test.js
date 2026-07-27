@@ -202,9 +202,11 @@ describe('request body handling', () => {
   // server: 3 corrupted characters at a 90 KB body, 22 at 900 KB. So this body
   // is deliberately built well past that threshold.
   test('multi-byte UTF-8 survives a body split across chunks', async () => {
-    const notes = '日本語テキスト'.repeat(2800);            // 19600 chars, 58.8 KB
-    const chunkText = '日本語テキストの詳細'.repeat(100);    // 1000 chars, 3 KB each
-    const subtasks = Array.from({ length: 120 }, () => ({ text: chunkText }));
+    const notes = '日本語テキスト'.repeat(2800);           // 19600 chars, 58.8 KB
+    // 400 chars keeps each title under the 500-char subtask cap; 200 of them
+    // still push the body well past one socket read.
+    const chunkText = '日本語テキストの詳細'.repeat(40);     // 400 chars, 1.2 KB each
+    const subtasks = Array.from({ length: 200 }, () => ({ text: chunkText }));
     const payload = { title: 'unicode ✅ é 日本 🚀', notes, subtasks };
     const wireBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
     assert.ok(wireBytes > 200 * 1024, `body should span many chunks, got ${wireBytes} bytes`);
@@ -215,7 +217,7 @@ describe('request body handling', () => {
     const got = (await s.api('GET', `/projects/seed/tasks/${create.body.id}`)).body;
     assert.equal(got.title, 'unicode ✅ é 日本 🚀');
     assert.equal(got.notes, notes, 'notes round-trip byte-exact');
-    assert.equal(got.subtasks.length, 120);
+    assert.equal(got.subtasks.length, 200);
     for (const st of got.subtasks) assert.equal(st.text, chunkText);
 
     // Belt and braces: no replacement character anywhere in the stored record.
@@ -224,14 +226,75 @@ describe('request body handling', () => {
 
   test('subtask text and count are bounded', async () => {
     const tooLong = await s.api('POST', '/projects/seed/tasks',
-      { title: 'long subtask', subtasks: [{ text: 'x'.repeat(2001) }] });
+      { title: 'long subtask', subtasks: [{ text: 'x'.repeat(501) }] });
     assert.equal(tooLong.status, 422);
     assert.equal(tooLong.body.error.details[0].field, 'subtasks[0].text');
+    assert.match(tooLong.body.error.details[0].message, /notes/, 'says where long detail should go');
 
     const tooMany = await s.api('POST', '/projects/seed/tasks',
       { title: 'many subtasks', subtasks: Array.from({ length: 501 }, () => ({ text: 'x' })) });
     assert.equal(tooMany.status, 422);
     assert.equal(tooMany.body.error.details[0].field, 'subtasks');
+  });
+
+  // A subtask is a one-line title plus optional detail. Long text used to wrap
+  // the row into a paragraph and pull the checkbox out of line with it.
+  test('a subtask title is forced onto one line without losing characters', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', {
+      title: 'multiline subtask',
+      subtasks: [{ text: '  first line\nsecond   line\t\tthird  ' }],
+    });
+    assert.equal(r.status, 201);
+    // Collapsed, not rejected and not truncated: pasting a wrapped line should
+    // give a tidy title rather than a validation error.
+    assert.equal(r.body.subtasks[0].text, 'first line second line third');
+  });
+
+  test('subtask notes round-trip and are omitted when empty', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', {
+      title: 'subtask with detail',
+      subtasks: [
+        { text: 'has detail', notes: 'the long explanation goes here' },
+        { text: 'no detail' },
+        { text: 'blank detail', notes: '   ' },
+      ],
+    });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.subtasks[0].notes, 'the long explanation goes here');
+    // Absent rather than empty-string, so subtasks without detail are byte-for
+    // -byte what they were before this field existed.
+    assert.equal('notes' in r.body.subtasks[1], false);
+    assert.equal('notes' in r.body.subtasks[2], false);
+  });
+
+  test('subtask notes are bounded and type-checked', async () => {
+    const long = await s.api('POST', '/projects/seed/tasks',
+      { title: 'long notes', subtasks: [{ text: 'ok', notes: 'x'.repeat(2001) }] });
+    assert.equal(long.status, 422);
+    assert.equal(long.body.error.details[0].field, 'subtasks[0].notes');
+
+    const wrong = await s.api('POST', '/projects/seed/tasks',
+      { title: 'bad notes', subtasks: [{ text: 'ok', notes: 42 }] });
+    assert.equal(wrong.status, 422);
+    assert.equal(wrong.body.error.details[0].field, 'subtasks[0].notes');
+  });
+
+  // The title cap was chosen to sit above the longest subtask already stored.
+  // Had it been set lower, editing anything about those tasks would fail.
+  test('an existing long subtask stays editable', async () => {
+    const long = 'y'.repeat(400);   // longer than a line, shorter than the cap
+    const created = await s.api('POST', '/projects/seed/tasks',
+      { title: 'legacy long subtask', subtasks: [{ text: long }] });
+    assert.equal(created.status, 201);
+
+    // An unrelated edit resubmits the whole subtask array; it must not be
+    // rejected because of a subtask the user never touched.
+    const patched = await s.api('PATCH', `/projects/seed/tasks/${created.body.id}`, {
+      owner: 'someone else',
+      subtasks: created.body.subtasks,
+    });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.body.subtasks[0].text, long);
   });
 });
 

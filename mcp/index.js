@@ -74,9 +74,12 @@ const PRIORITY = z.enum(['low', 'medium', 'high']);
 const RISK_STATUS = z.enum(['open', 'mitigating', 'closed']);
 
 const subtaskShape = z.object({
-  text: z.string().min(1).max(2000),
+  text: z.string().min(1).max(500)
+    .describe('One-line title. Whitespace runs are collapsed on write.'),
+  notes: z.string().max(2000).optional()
+    .describe('Optional longer detail that does not belong in the title.'),
   done: z.boolean().optional(),
-}).describe('A checklist item. Ids are assigned by the server.');
+}).describe('A checklist item: a one-line title plus optional detail. Ids are assigned by the server.');
 
 const server = new McpServer(
   { name: 'project-tracker', version: '1.0.0' },
