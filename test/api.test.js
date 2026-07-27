@@ -733,6 +733,118 @@ describe('resilience to hand-edited data', () => {
   });
 });
 
+describe('overview (dashboard rollup)', () => {
+  let s;
+  // Dates are computed relative to the server's "today" so the suite does not
+  // rot: a fixture with hardcoded dates would silently stop testing "overdue"
+  // once the calendar passed it.
+  const shift = (days) => {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+
+  before(async () => {
+    s = await startServer();
+    await s.api('POST', '/projects', { name: 'Dash' });
+    const mk = (body) => s.api('POST', '/projects/dash/tasks', body);
+    await mk({ title: 'late one', due: shift(-5) });
+    await mk({ title: 'late two', due: shift(-1), priority: 'high' });
+    await mk({ title: 'due today', due: shift(0) });
+    await mk({ title: 'due in 3', due: shift(3) });
+    await mk({ title: 'far future', due: shift(60) });
+    await mk({ title: 'no date at all' });
+    await mk({ title: 'done but late', due: shift(-9), status: 'done' });
+    await mk({ title: 'cancelled but late', due: shift(-9), status: 'cancelled', cancelledReason: 'dropped' });
+    await mk({ title: 'blocked one', status: 'blocked' });
+    await s.api('POST', '/projects/dash/risks', { risk: 'low one', impact: 'low' });
+    await s.api('POST', '/projects/dash/risks', { risk: 'high one', impact: 'high' });
+    await s.api('POST', '/projects/dash/risks', { risk: 'closed one', status: 'closed' });
+  });
+  after(() => s.stop());
+
+  test('reports today and the requested horizon', async () => {
+    const r = await s.api('GET', '/overview?horizonDays=7');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.today, shift(0));
+    assert.equal(r.body.horizonDays, 7);
+  });
+
+  test('classifies overdue, due-soon and out-of-horizon correctly', async () => {
+    const { body } = await s.api('GET', '/overview?horizonDays=7&limit=50');
+    const titles = (list) => list.items.filter((i) => i.slug === 'dash').map((i) => i.title).sort();
+
+    assert.deepEqual(titles(body.attention.overdue), ['late one', 'late two']);
+    assert.deepEqual(titles(body.attention.dueSoon), ['due in 3', 'due today']);
+  });
+
+  test('done and cancelled tasks are never overdue, whatever their date', async () => {
+    const { body } = await s.api('GET', '/overview?limit=50');
+    const all = body.attention.overdue.items.map((i) => i.title);
+    assert.ok(!all.includes('done but late'));
+    assert.ok(!all.includes('cancelled but late'));
+  });
+
+  test('a wider horizon pulls in more work', async () => {
+    const narrow = await s.api('GET', '/overview?horizonDays=7');
+    const wide = await s.api('GET', '/overview?horizonDays=90');
+    assert.ok(wide.body.totals.dueSoon > narrow.body.totals.dueSoon,
+      'the task 60 days out should only appear in the wider horizon');
+  });
+
+  test('overdue is sorted soonest-first and risks by impact', async () => {
+    const { body } = await s.api('GET', '/overview?limit=50');
+    const dues = body.attention.overdue.items.map((i) => i.due);
+    assert.deepEqual(dues, [...dues].sort());
+    const impacts = body.attention.risks.items.filter((r) => r.slug === 'dash').map((r) => r.impact);
+    assert.equal(impacts[0], 'high', 'highest impact first');
+  });
+
+  test('closed risks are excluded', async () => {
+    const { body } = await s.api('GET', '/overview?limit=50');
+    assert.ok(!body.attention.risks.items.some((r) => r.risk === 'closed one'));
+  });
+
+  test('lists are capped but report the true total', async () => {
+    const { body } = await s.api('GET', '/overview?horizonDays=7&limit=1');
+    assert.equal(body.attention.overdue.items.length, 1);
+    assert.equal(body.attention.overdue.total, 2, 'total is the real count, not the page size');
+  });
+
+  test('totals agree with the per-project numbers', async () => {
+    const { body } = await s.api('GET', '/overview?limit=50');
+    const sum = (k) => body.projects.reduce((a, p) => a + (p[k] || 0), 0);
+    assert.equal(body.totals.tasks, sum('total'));
+    assert.equal(body.totals.done, sum('done'));
+    assert.equal(body.totals.open, sum('open'));
+    assert.equal(body.totals.blocked, sum('blocked'));
+    assert.equal(body.totals.overdue, sum('overdue'));
+    assert.equal(body.totals.openRisks, sum('openRisks'));
+  });
+
+  test('every attention item carries enough context to link back', async () => {
+    const { body } = await s.api('GET', '/overview?limit=50');
+    for (const key of ['overdue', 'dueSoon', 'blocked', 'risks']) {
+      for (const item of body.attention[key].items) {
+        assert.ok(item.slug, `${key} item needs a slug`);
+        assert.ok(item.project, `${key} item needs a project name`);
+        assert.ok(item.id, `${key} item needs an id`);
+      }
+    }
+  });
+
+  // One bad document must not take the whole dashboard down.
+  test('an unreadable project is flagged, not fatal', async () => {
+    fs.writeFileSync(path.join(s.dir, 'data', 'projects', 'seed.json'), 'not json');
+    const r = await s.api('GET', '/overview');
+    assert.equal(r.status, 200);
+    const seed = r.body.projects.find((p) => p.slug === 'seed');
+    assert.equal(seed.unreadable, true);
+    assert.ok(r.body.projects.some((p) => p.slug === 'dash' && !p.unreadable), 'the good project still reports');
+  });
+});
+
 // The bundled UI is not exercised by a browser here, so these pin the exact
 // response shapes public/app.js reads. Porting the UI to v1 changed envelopes
 // (`{projects:[...]}` instead of a bare array) and made DELETE a 204 -- if any of

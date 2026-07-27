@@ -124,6 +124,30 @@ for high-frequency independent edits.
 | `GET` | `/healthz` | Liveness. Open even when auth is on. Reads no project data. |
 | `GET` | `/openapi.yaml` | This API's spec. |
 | `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
+| `GET` | `/api/v1/overview` | Cross-project rollup for a dashboard. See below. |
+
+### Overview
+
+`GET /api/v1/overview?horizonDays=7&limit=10`
+
+Everything a dashboard needs in one request, so it does not have to fetch each
+project and redo the date arithmetic:
+
+- `today` — the server-local date every comparison is made against.
+- `totals` — projects, tasks, done, `open`, blocked, overdue, dueSoon, openRisks.
+- `projects[]` — each `ProjectSummary` plus `open`, `blocked`, `overdue`,
+  `dueSoon` and a `byStatus` histogram. Newest-updated first.
+- `attention` — four lists (`overdue`, `dueSoon`, `blocked`, `risks`), each
+  `{ total, items }`. `total` is the real count even when `items` is capped by
+  `limit`, so a UI can honestly say "and 12 more".
+
+"Open" means `todo`, `in_progress` or `blocked`. **Done and cancelled tasks are
+never overdue**, whatever their due date. Overdue and due-soon lists are sorted
+soonest-first; risks are sorted highest-impact-first. Every attention item
+carries `slug`, `project` and `id` so it can link back without another call.
+
+If one project's file is unreadable it is returned with `unreadable: true` and
+zeroed counts rather than failing the whole response.
 
 ### Projects
 

@@ -1200,6 +1200,137 @@ async function exportProject(req, res, { slug }) {
   throw badRequest('invalid_format', 'format must be one of: markdown, tasks.csv, risks.csv');
 }
 
+// Server-local calendar date as YYYY-MM-DD. Deliberately local, not UTC: "due
+// today" has to mean today where the operator is, and the container sets TZ.
+function todayISO(now = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return now.getFullYear() + '-' + p(now.getMonth() + 1) + '-' + p(now.getDate());
+}
+
+function addDaysISO(iso, days) {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + days);
+  return todayISO(d);
+}
+
+const OPEN_STATUSES = ['todo', 'in_progress', 'blocked'];
+
+// GET /api/v1/overview[?horizonDays=7&limit=10]
+//
+// Cross-project rollup for the home dashboard. Exists so the dashboard is ONE
+// request instead of one per project: the client would otherwise have to fetch
+// every project's full document just to find what is overdue, and the
+// date/sort logic would be duplicated in the browser.
+async function getOverview(req, res) {
+  const q = getQuery(req);
+  const horizonDays = Math.max(0, Math.min(365, Number(q.get('horizonDays')) || 7));
+  const limit = Math.max(1, Math.min(100, Number(q.get('limit')) || 10));
+
+  const today = todayISO();
+  const horizon = addDaysISO(today, horizonDays);
+  const registry = loadRegistry();
+
+  const projects = [];
+  const overdue = [];
+  const dueSoon = [];
+  const blocked = [];
+  const risks = [];
+  const totals = {
+    projects: registry.length,
+    archived: 0,
+    tasks: 0, done: 0, open: 0,
+    blocked: 0, overdue: 0, dueSoon: 0, openRisks: 0,
+  };
+
+  for (const entry of registry) {
+    if (entry.archived) totals.archived += 1;
+    let data;
+    try {
+      data = loadProject(entry.slug);
+    } catch (e) {
+      // A corrupt or missing document must not take the whole dashboard down.
+      projects.push(Object.assign({}, entry, { unreadable: true, total: 0, done: 0, open: 0, openRisks: 0 }));
+      continue;
+    }
+
+    const ref = (t) => ({ project: entry.name, slug: entry.slug, color: entry.color, id: t.id });
+    const byStatus = {};
+    for (const s of STATUSES) byStatus[s] = 0;
+
+    let pOverdue = 0, pDueSoon = 0;
+    for (const t of data.tasks) {
+      if (byStatus[t.status] != null) byStatus[t.status] += 1;
+      const isOpen = OPEN_STATUSES.includes(t.status);
+      if (!isOpen) continue;
+      if (t.status === 'blocked') {
+        blocked.push(Object.assign(ref(t), { title: t.title, owner: t.owner, due: t.due || '' }));
+      }
+      if (!t.due) continue;
+      // String compare is safe and cheap: both sides are zero-padded ISO dates.
+      if (t.due < today) {
+        pOverdue += 1;
+        overdue.push(Object.assign(ref(t), { title: t.title, due: t.due, priority: t.priority, owner: t.owner, status: t.status }));
+      } else if (t.due <= horizon) {
+        pDueSoon += 1;
+        dueSoon.push(Object.assign(ref(t), { title: t.title, due: t.due, priority: t.priority, owner: t.owner, status: t.status }));
+      }
+    }
+
+    for (const r of data.risks) {
+      if (r.status === 'closed') continue;
+      risks.push({ project: entry.name, slug: entry.slug, color: entry.color, id: r.id, risk: r.risk, impact: r.impact, status: r.status });
+    }
+
+    const done = byStatus.done || 0;
+    const open = data.tasks.filter((t) => OPEN_STATUSES.includes(t.status)).length;
+    const openRisks = data.risks.filter((r) => r.status !== 'closed').length;
+
+    totals.tasks += data.tasks.length;
+    totals.done += done;
+    totals.open += open;
+    totals.blocked += byStatus.blocked || 0;
+    totals.overdue += pOverdue;
+    totals.dueSoon += pDueSoon;
+    totals.openRisks += openRisks;
+
+    projects.push(Object.assign({}, entry, {
+      total: data.tasks.length,
+      done, open, openRisks,
+      blocked: byStatus.blocked || 0,
+      overdue: pOverdue,
+      dueSoon: pDueSoon,
+      byStatus,
+      updatedAt: data.meta.updatedAt || null,
+    }));
+  }
+
+  // Soonest first for dated lists; highest impact first for risks.
+  const byDue = (a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0);
+  overdue.sort(byDue);
+  dueSoon.sort(byDue);
+  const impactRank = { high: 0, medium: 1, low: 2 };
+  risks.sort((a, b) => (impactRank[a.impact] ?? 3) - (impactRank[b.impact] ?? 3));
+  projects.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+  // Lists are capped; `total` on each says how many there really are so the UI
+  // can say "showing 10 of 23" rather than silently truncating.
+  const cap = (arr) => ({ total: arr.length, items: arr.slice(0, limit) });
+
+  sendJson(res, 200, {
+    generatedAt: new Date().toISOString(),
+    today,
+    horizonDays,
+    totals,
+    projects,
+    attention: {
+      overdue: cap(overdue),
+      dueSoon: cap(dueSoon),
+      blocked: cap(blocked),
+      risks: cap(risks),
+    },
+  });
+}
+
 // GET /api/v1/meta — enums and limits, so a client never hardcodes them.
 async function getMeta(req, res) {
   sendJson(res, 200, {
@@ -1223,6 +1354,7 @@ const COLLECTION_NAMES = Object.keys(COLLECTIONS).join('|');
 
 const ROUTES = [
   { re: /^\/meta$/,                                  GET: getMeta },
+  { re: /^\/overview$/,                              GET: getOverview },
   { re: /^\/projects$/,                              GET: listProjects, POST: createProject },
   { re: /^\/projects\/([^/]+)$/,                     params: ['slug'],
     GET: getProject, PATCH: updateProject, DELETE: deleteProject },
@@ -1303,6 +1435,15 @@ const server = http.createServer((req, res) => {
       .then(() => handleApi(req, res, pathname))
       .catch((err) => sendError(res, err));
     return;
+  }
+
+  // Client-routed views. The UI is one document: "/" is the dashboard and
+  // "/p/<slug>" is a project. Only these two shapes fall back to index.html --
+  // a blanket SPA catch-all would turn every typo and every missing asset into
+  // a 200 page, which hides real 404s.
+  if (pathname === '/' || /^\/p\/[a-z0-9-]+\/?$/.test(pathname)) {
+    req.url = '/index.html';
+    return serveStatic(req, res);
   }
 
   // The unversioned surface is gone; say so instead of returning a bare 404.

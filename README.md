@@ -3,6 +3,8 @@
 A zero-dependency, single-binary-feel Node.js project tracker. Runs on any host with
 Node 18+. No `npm install`, no database, no external services.
 
+- A dashboard at `/` showing every project plus what needs attention now:
+  overdue, due soon, blocked, and open risks across all of them.
 - Multiple projects, each with its own tasks / workstreams / milestones / risks.
 - Kanban board and list views, drag-and-drop, click-to-edit.
 - Markdown descriptions, subtasks, tags, filters, search.
@@ -24,7 +26,8 @@ node server.js
 PORT=8080 HOST=0.0.0.0 node server.js
 ```
 
-Then open <http://localhost:4173>.
+Then open <http://localhost:4173>. `/` is the dashboard; a project lives at
+`/p/<slug>`, and the glyph in the top-left goes back to the dashboard.
 
 That is the entire install. Node's standard library is the only dependency.
 
@@ -70,6 +73,7 @@ Everything lives under **`/api/v1`**. The full reference is
 |---|---|---|
 | `GET` | `/healthz` | Liveness. Open even when auth is on; reads no project data. |
 | `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
+| `GET` | `/api/v1/overview` | Cross-project rollup: totals, per-project counts, what needs attention. |
 | `GET/POST` | `/api/v1/projects` | List (with stats) / create. |
 | `GET/PATCH/DELETE` | `/api/v1/projects/:slug` | Registry entry; rename/recolour/archive; delete. |
 | `GET` | `/api/v1/projects/:slug/state` | The whole project document, with an `ETag`. |
@@ -130,7 +134,7 @@ project, and deleting one that tasks still point at is refused with
 
 ## Agents (MCP)
 
-[`mcp/`](mcp/) is an MCP server that exposes the API as 25 tools, so an agent can
+[`mcp/`](mcp/) is an MCP server that exposes the API as 26 tools, so an agent can
 read and edit projects, tasks, risks, workstreams and milestones. It talks to the
 tracker over HTTP and holds no data of its own.
 

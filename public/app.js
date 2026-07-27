@@ -339,11 +339,8 @@ async function createProject() {
 }
 
 function switchProject(slug) {
-  if (!slug || slug === CURRENT_SLUG) return;
-  CURRENT_SLUG = slug;
-  localStorage.setItem('tracker.project', slug);
-  renderProjectSwitcher();
-  refresh();
+  if (!slug) return;
+  navigate('/p/' + encodeURIComponent(slug));
 }
 
 // Stop a click on interactive row/card controls from also opening the task dialog.
@@ -745,28 +742,291 @@ function wire() {
 
 async function init() {
   wire();
+  wireRouter();
   await loadProjects();
   renderProjectCards();
   renderCloneOptions();
-
-  if (!PROJECTS.length) {
-    renderProjectSwitcher();
-    $('#projectsDlg').showModal();
-    document.querySelector('main').prepend(
-      el('div', { class: 'card', id: 'emptyStateCard' }, 'No projects yet. Create one to get started — the dialog is open for you.')
-    );
-    return;
-  }
-
-  if (!CURRENT_SLUG || !PROJECTS.some((p) => p.slug === CURRENT_SLUG)) {
-    const firstActive = PROJECTS.find((p) => !p.archived) || PROJECTS[0];
-    CURRENT_SLUG = firstActive.slug;
-    localStorage.setItem('tracker.project', CURRENT_SLUG);
-  }
   renderProjectSwitcher();
-  await refresh();
+  await route();
 }
 
 init().catch((err) => {
   document.querySelector('main').prepend(el('div', { class: 'card', style: 'border-color:var(--blocked)' }, 'Failed to load: ' + err.message));
 });
+
+// ---------------------------------------------------------------------------
+// Routing
+//
+// Two views in one document: "/" is the dashboard, "/p/<slug>" is a project.
+// Real URLs (not hashes) so a project can be linked and bookmarked; the server
+// serves index.html for both shapes.
+// ---------------------------------------------------------------------------
+
+function slugFromPath(pathname) {
+  const m = /^\/p\/([a-z0-9-]+)\/?$/.exec(pathname || '');
+  return m ? m[1] : null;
+}
+
+function navigate(path, replace) {
+  if (location.pathname === path && !replace) return;
+  history[replace ? 'replaceState' : 'pushState']({}, '', path);
+  route();
+}
+
+function showView(name) {
+  $('#homeView').classList.toggle('hidden', name !== 'home');
+  $('#projectView').classList.toggle('hidden', name !== 'project');
+  // The switcher and per-project controls are meaningless on the dashboard.
+  $('.projectSwitch').classList.toggle('hidden', name !== 'project');
+}
+
+async function route() {
+  const slug = slugFromPath(location.pathname);
+
+  if (!slug) {
+    showView('home');
+    $('#title').textContent = 'Project Tracker';
+    if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Every project, and what needs attention ';
+    $('#updated').textContent = '';
+    document.title = 'Project Tracker';
+    await renderHome();
+    return;
+  }
+
+  if (!PROJECTS.some((p) => p.slug === slug)) {
+    history.replaceState({}, '', '/');
+    showView('home');
+    await renderHome('No project called "' + slug + '".');
+    return;
+  }
+
+  CURRENT_SLUG = slug;
+  localStorage.setItem('tracker.project', slug);
+  showView('project');
+  renderProjectSwitcher();
+  await refresh();
+}
+
+function wireRouter() {
+  window.addEventListener('popstate', () => { route(); });
+
+  // Let modified clicks (new tab, download) behave natively.
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-route]');
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    navigate(a.getAttribute('href'));
+  });
+
+  $('#homeLink').addEventListener('click', (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    navigate('/');
+  });
+
+  $('#homeNewProject').addEventListener('click', () => {
+    $('#projectsDlg').showModal();
+    const name = $('#newProjectName');
+    if (name) name.focus();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard
+// ---------------------------------------------------------------------------
+
+const RUNWAY_DAYS = 14;
+
+function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+
+function daysBetween(aISO, bISO) {
+  return Math.round((new Date(bISO + 'T00:00:00') - new Date(aISO + 'T00:00:00')) / 86400000);
+}
+
+function fmtDay(iso) {
+  const d = new Date(iso + 'T00:00:00');
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function relDue(iso, today) {
+  const n = daysBetween(today, iso);
+  if (n === 0) return 'today';
+  if (n === 1) return 'tomorrow';
+  if (n < 0) return Math.abs(n) + 'd late';
+  return 'in ' + n + 'd';
+}
+
+// A stat tile. `tone` drives the value colour so the numbers that matter read
+// first without needing an icon or a chart.
+function statTile(label, value, tone) {
+  return el('div', { class: 'statTile' },
+    el('div', { class: 'statValue' + (tone ? ' tone-' + tone : '') }, String(value)),
+    el('div', { class: 'statLabel' }, label));
+}
+
+function taskLine(item, today) {
+  const late = item.due && item.due < today;
+  return el('a', { class: 'attnRow', href: '/p/' + item.slug, 'data-route': '1' },
+    el('span', { class: 'attnDot', style: 'background:' + (item.color || 'var(--accent)') }),
+    el('span', { class: 'attnId' }, item.id),
+    el('span', { class: 'attnTitle' }, item.title || item.risk || ''),
+    el('span', { class: 'attnProject' }, item.project),
+    el('span', { class: 'attnMeta' + (late ? ' tone-late' : '') },
+      item.due ? relDue(item.due, today) : (item.impact ? item.impact + ' impact' : ''))
+  );
+}
+
+function attentionBlock(title, payload, today, emptyCopy) {
+  const box = el('div', { class: 'attnBlock' });
+  const head = el('div', { class: 'attnHead' },
+    el('span', { class: 'eyebrow' }, title),
+    el('span', { class: 'attnCount' }, String(payload.total)));
+  box.append(head);
+  if (!payload.total) {
+    box.append(el('p', { class: 'attnEmpty' }, emptyCopy));
+    return box;
+  }
+  payload.items.forEach((it) => box.append(taskLine(it, today)));
+  if (payload.total > payload.items.length) {
+    box.append(el('p', { class: 'attnMore' }, 'and ' + (payload.total - payload.items.length) + ' more'));
+  }
+  return box;
+}
+
+// The runway: every dated open task placed on a 14-day grid, with everything
+// already late collected in a bucket to the left of "today". This is the one
+// view that answers "what is actually coming at me" without reading a table.
+function renderRunway(ov) {
+  const wrap = $('#homeRunway');
+  wrap.innerHTML = '';
+
+  const dated = [];
+  for (const it of ov.attention.overdue.items) dated.push(it);
+  for (const it of ov.attention.dueSoon.items) dated.push(it);
+
+  const days = [];
+  for (let i = 0; i < RUNWAY_DAYS; i++) days.push(addDays(ov.today, i));
+
+  const inWindow = dated.filter((t) => t.due >= ov.today && t.due <= days[days.length - 1]);
+  const lateCount = ov.totals.overdue;
+
+  if (!lateCount && !inWindow.length) {
+    wrap.append(el('div', { class: 'runway runwayEmpty' },
+      el('span', { class: 'eyebrow' }, 'Next ' + RUNWAY_DAYS + ' days'),
+      el('p', { class: 'attnEmpty' }, 'Nothing due in the next ' + RUNWAY_DAYS + ' days.')));
+    return;
+  }
+
+  const grid = el('div', { class: 'runwayGrid' });
+  grid.style.gridTemplateColumns = 'auto repeat(' + RUNWAY_DAYS + ', 1fr)';
+
+  const lateCell = el('div', { class: 'runwayLate' + (lateCount ? ' has' : '') },
+    el('div', { class: 'runwayLateNum' }, String(lateCount)),
+    el('div', { class: 'runwayLateLabel' }, 'late'));
+  grid.append(lateCell);
+
+  days.forEach((d, i) => {
+    const col = el('div', { class: 'runwayCol' + (i === 0 ? ' isToday' : '') });
+    const marks = el('div', { class: 'runwayMarks' });
+    inWindow.filter((t) => t.due === d).forEach((t) => {
+      marks.append(el('a', {
+        class: 'runwayMark pri-' + (t.priority || 'medium'),
+        href: '/p/' + t.slug,
+        'data-route': '1',
+        title: t.id + ' · ' + t.title + ' · ' + t.project + ' · due ' + d,
+      }));
+    });
+    col.append(marks);
+    col.append(el('div', { class: 'runwayDay' }, i === 0 ? 'today' : (i % 2 === 0 ? fmtDay(d).replace(/^\w+ /, '') : '')));
+    grid.append(col);
+  });
+
+  wrap.append(el('div', { class: 'runway' },
+    el('div', { class: 'runwayHead' },
+      el('span', { class: 'eyebrow' }, 'Next ' + RUNWAY_DAYS + ' days'),
+      el('span', { class: 'runwayLegend' }, 'one mark per dated open task')),
+    grid));
+}
+
+function addDays(iso, n) {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + n);
+  const p = (x) => String(x).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+function projectTile(p) {
+  const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+  const bar = el('div', { class: 'progress' }, el('div', { class: 'progressFill', style: 'width:' + pct + '%' }));
+  const flags = el('div', { class: 'tileFlags' });
+  if (p.overdue) flags.append(el('span', { class: 'flag tone-late' }, p.overdue + ' late'));
+  if (p.blocked) flags.append(el('span', { class: 'flag tone-blocked' }, p.blocked + ' blocked'));
+  if (p.openRisks) flags.append(el('span', { class: 'flag' }, plural(p.openRisks, 'risk')));
+  if (!flags.childNodes.length) flags.append(el('span', { class: 'flag tone-ok' }, 'on track'));
+
+  return el('a', { class: 'projectTile' + (p.archived ? ' isArchived' : ''), href: '/p/' + p.slug, 'data-route': '1' },
+    el('div', { class: 'tileTop' },
+      el('span', { class: 'tileSwatch', style: 'background:' + (p.color || 'var(--accent)') }),
+      el('span', { class: 'tileName' }, p.name),
+      p.archived ? el('span', { class: 'tileArchived' }, 'archived') : ''),
+    el('div', { class: 'tileNums' },
+      el('span', { class: 'tileBig' }, p.done + '/' + p.total),
+      el('span', { class: 'tilePct' }, pct + '%')),
+    bar,
+    flags,
+    el('div', { class: 'tileWhen' }, p.updatedAt ? 'updated ' + new Date(p.updatedAt).toLocaleDateString() : 'never updated')
+  );
+}
+
+async function renderHome(notice) {
+  const ov = await api('GET', 'overview?horizonDays=' + RUNWAY_DAYS + '&limit=8');
+
+  // Headline states the situation instead of greeting the user.
+  const t = ov.totals;
+  const head = $('#homeHeadline');
+  const sub = $('#homeSubline');
+  if (!t.projects) {
+    head.textContent = 'No projects yet';
+    sub.textContent = 'Create one to start tracking work.';
+  } else if (t.overdue) {
+    head.textContent = plural(t.overdue, 'task') + ' overdue';
+    sub.textContent = plural(t.open, 'task') + ' open across ' + plural(t.projects, 'project') + '.';
+  } else if (t.blocked) {
+    head.textContent = 'Nothing overdue, ' + plural(t.blocked, 'task') + ' blocked';
+    sub.textContent = plural(t.open, 'task') + ' open across ' + plural(t.projects, 'project') + '.';
+  } else {
+    head.textContent = 'Nothing overdue';
+    sub.textContent = plural(t.open, 'task') + ' open across ' + plural(t.projects, 'project') + '.';
+  }
+  if (notice) sub.textContent = notice + ' ' + sub.textContent;
+
+  const stats = $('#homeStats');
+  stats.innerHTML = '';
+  stats.append(
+    statTile('Projects', t.projects),
+    statTile('Open tasks', t.open),
+    statTile('Overdue', t.overdue, t.overdue ? 'late' : 'ok'),
+    statTile('Blocked', t.blocked, t.blocked ? 'blocked' : 'ok'),
+    statTile('Open risks', t.openRisks, t.openRisks ? 'warn' : 'ok'),
+    statTile('Done', t.done, 'ok')
+  );
+
+  renderRunway(ov);
+
+  const attn = $('#homeAttention');
+  attn.innerHTML = '';
+  const cols = el('div', { class: 'attnGrid' });
+  cols.append(attentionBlock('Overdue', ov.attention.overdue, ov.today, 'Nothing is late.'));
+  cols.append(attentionBlock('Due in ' + RUNWAY_DAYS + ' days', ov.attention.dueSoon, ov.today, 'Nothing due soon.'));
+  cols.append(attentionBlock('Blocked', ov.attention.blocked, ov.today, 'Nothing is blocked.'));
+  cols.append(attentionBlock('Open risks', ov.attention.risks, ov.today, 'No open risks.'));
+  attn.append(cols);
+
+  const grid = $('#homeProjectGrid');
+  grid.innerHTML = '';
+  if (!ov.projects.length) {
+    grid.append(el('p', { class: 'attnEmpty' }, 'No projects yet. Create one to start tracking work.'));
+  } else {
+    ov.projects.forEach((p) => grid.append(projectTile(p)));
+  }
+}

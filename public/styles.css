@@ -1,22 +1,32 @@
 /* ================================================================
    Design tokens
-   Palette: near-black ink + electric purple accent family.
-   UI typeface: Geist / Geist Mono (loaded via Google Fonts).
+   Palette: warm near-black ink + electric purple accent family.
+   UI typeface: Geist for prose, JetBrains Mono for data and labels
+   (both loaded via Google Fonts).
 
    Every colour below is a plain value with no vendor attachment —
    change --accent and its two relatives to re-skin the whole app.
    ================================================================ */
 :root {
-  /* Core surfaces */
-  --bg: #090b0b;
-  --panel: #17161a;
-  --panel-2: #201f26;
-  --ink: #ffffff;
-  --muted: rgba(255, 255, 255, 0.62);
-  --line: rgba(255, 255, 255, 0.14);
-  --hover-tint: rgba(255, 255, 255, 0.06);
-  --code-bg: rgba(255, 255, 255, 0.08);
+  /* Core surfaces. Warm-tinted rather than neutral: the greys carry a trace of
+     brown so the purple accent reads as deliberate against them instead of
+     floating on dead grey. Nothing here is pure #000 or #fff. */
+  --bg: #131211;
+  --panel: #191817;
+  --panel-2: #211f1d;
+  --ink: #f7f6ef;
+  --muted: rgba(247, 246, 239, 0.58);
+  --line: rgba(247, 246, 239, 0.12);
+  --line-strong: rgba(247, 246, 239, 0.26);
+  --hover-tint: rgba(247, 246, 239, 0.05);
+  --code-bg: rgba(247, 246, 239, 0.08);
   --backdrop: rgba(0, 0, 0, 0.6);
+
+  /* Corner radii. Large surfaces are square; only things you click are
+     rounded, so the page reads as a set of panels rather than a pile of
+     bubbles. */
+  --r-surface: 0px;
+  --r-control: 4px;
 
   /* Brand accent family */
   --accent: #7511e2;       /* primary CTA */
@@ -37,15 +47,18 @@
    hue is unchanged across modes; the "soft" accent shifts darker so it stays
    legible on a white surface. */
 :root[data-theme="light"] {
-  --bg: #f8f2f1;
+  /* Warm bone rather than white. The dividers are warm-tinted too, which is
+     what stops a light UI of hairlines from looking like a spreadsheet. */
+  --bg: #fbfaf6;
   --panel: #ffffff;
-  --panel-2: #ededed;
-  --ink: #090b0b;
-  --muted: rgba(9, 11, 11, 0.62);
-  --line: rgba(9, 11, 11, 0.14);
-  --hover-tint: rgba(9, 11, 11, 0.05);
-  --code-bg: rgba(9, 11, 11, 0.07);
-  --backdrop: rgba(9, 11, 11, 0.35);
+  --panel-2: #f2f1ea;
+  --ink: #1a1a1a;
+  --muted: rgba(26, 22, 12, 0.62);
+  --line: rgba(54, 41, 0, 0.14);
+  --line-strong: rgba(54, 41, 0, 0.30);
+  --hover-tint: rgba(54, 41, 0, 0.05);
+  --code-bg: rgba(54, 41, 0, 0.07);
+  --backdrop: rgba(26, 22, 12, 0.35);
 
   --accent: #7511e2;
   --accent-hover: #5c0ebb;
@@ -91,7 +104,7 @@ header {
   background: var(--panel-2);
   border: 1px solid var(--line);
   color: var(--ink);
-  border-radius: 8px;
+  border-radius: var(--r-control);
   padding: 7px 10px;
   font-size: 13px;
   font-family: inherit;
@@ -99,7 +112,7 @@ header {
 }
 
 .projectCards { display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
-.projectCard { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.projectCard { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-surface); padding: 12px 14px; }
 .projectCard.current { border-color: var(--accent-soft); }
 .projectCardTop { display: flex; align-items: center; gap: 10px; }
 .projectCardTop input[type=text] {
@@ -110,7 +123,7 @@ header {
   font-size: 14px;
   font-weight: 600;
   padding: 4px 6px;
-  border-radius: 6px;
+  border-radius: var(--r-control);
   font-family: inherit;
 }
 .projectCardTop input[type=text]:hover, .projectCardTop input[type=text]:focus {
@@ -119,9 +132,9 @@ header {
   outline: none;
 }
 .projectCardTop input[type=color] {
-  width: 22px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; flex-shrink: 0;
+  width: 22px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-control); background: none; flex-shrink: 0;
 }
-.projectStats { margin-top: 6px; font-size: 12px; font-family: "Geist Mono", monospace; }
+.projectStats { margin-top: 6px; font-size: 12px; font-family: "JetBrains Mono", "Geist Mono", monospace; }
 .projectCardActions { display: flex; gap: 8px; margin-top: 10px; }
 .projectCardActions button { padding: 6px 12px; font-size: 12px; }
 .newProjectRow2 { grid-template-columns: auto 1fr; align-items: center; }
@@ -170,7 +183,7 @@ main { padding: 24px 28px; max-width: 1200px; margin: 0 auto; }
 }
 .footerMark { width: 22px; height: auto; color: var(--muted); }
 .footerLabel {
-  font-family: "Geist Mono", "IBM Plex Mono", monospace;
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
   font-size: 11px;
   letter-spacing: 0.04em;
   color: var(--muted);
@@ -186,19 +199,19 @@ main { padding: 24px 28px; max-width: 1200px; margin: 0 auto; }
 .card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-surface);
   padding: 14px 16px;
 }
-.card .big { font-size: 26px; font-weight: 700; font-family: "Geist Mono", monospace; }
+.card .big { font-size: 26px; font-weight: 700; font-family: "JetBrains Mono", "Geist Mono", monospace; }
 .card .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 
 .section { margin-bottom: 30px; }
-.section h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border-bottom: 1px solid var(--line); padding-bottom: 8px; font-family: "Geist Mono", monospace; font-weight: 500; }
+.section h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border-bottom: 1px solid var(--line); padding-bottom: 8px; font-family: "JetBrains Mono", "Geist Mono", monospace; font-weight: 500; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); }
 .section-head h2 { border-bottom: none; padding-bottom: 8px; }
 
-.viewToggle { display: flex; gap: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px; margin-bottom: 8px; }
-.viewBtn { background: transparent; border: none; color: var(--muted); padding: 6px 14px; border-radius: 6px; font-size: 13px; font-weight: 600; font-family: inherit; }
+.viewToggle { display: flex; gap: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-control); padding: 2px; margin-bottom: 8px; }
+.viewBtn { background: transparent; border: none; color: var(--muted); padding: 6px 14px; border-radius: var(--r-control); font-size: 13px; font-weight: 600; font-family: inherit; }
 .viewBtn.active { background: var(--accent); color: white; }
 
 .hidden { display: none !important; }
@@ -208,7 +221,7 @@ main { padding: 24px 28px; max-width: 1200px; margin: 0 auto; }
   background: var(--panel-2);
   border: 1px solid var(--line);
   color: var(--ink);
-  border-radius: 8px;
+  border-radius: var(--r-control);
   padding: 8px 10px;
   font-size: 13px;
   font-family: inherit;
@@ -220,7 +233,7 @@ button.primary, button.ghost {
   appearance: none;
   -webkit-appearance: none;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--r-control);
   background: var(--panel-2);
   color: var(--ink);
   font-size: 13px;
@@ -238,10 +251,10 @@ button.danger { color: var(--blocked); }
 
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; font-family: "Geist Mono", monospace; }
+th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; font-family: "JetBrains Mono", "Geist Mono", monospace; }
 tr:hover td { background: var(--hover-tint); }
 
-.pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; font-family: "Geist Mono", monospace; }
+.pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; font-family: "JetBrains Mono", "Geist Mono", monospace; }
 .pill.status-todo { background: rgba(161,156,200,.18); color: var(--todo); }
 .pill.status-in_progress { background: rgba(72,147,252,.18); color: var(--in_progress); }
 .pill.status-blocked { background: rgba(255,128,103,.18); color: var(--blocked); }
@@ -272,7 +285,7 @@ dialog::backdrop { background: var(--backdrop); }
 .field label { font-size: 12px; color: var(--muted); }
 .field input, .field select, .field textarea {
   background: var(--panel-2); border: 1px solid var(--line); color: var(--ink);
-  border-radius: 8px; padding: 9px 10px; font-size: 13px; width: 100%; font-family: inherit;
+  border-radius: var(--r-control); padding: 9px 10px; font-size: 13px; width: 100%; font-family: inherit;
 }
 .field input:focus, .field select:focus, .field textarea:focus {
   outline: none; border-color: var(--accent-soft);
@@ -291,18 +304,18 @@ dialog::backdrop { background: var(--backdrop); }
 
 /* Tags */
 .tagWrap { display: flex; flex-wrap: wrap; gap: 4px; }
-.tag { display: inline-block; background: rgba(117,17,226,.16); color: var(--accent-soft); border: 1px solid rgba(117,17,226,.4); border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; font-family: "Geist Mono", monospace; }
+.tag { display: inline-block; background: rgba(117,17,226,.16); color: var(--accent-soft); border: 1px solid rgba(117,17,226,.4); border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; font-family: "JetBrains Mono", "Geist Mono", monospace; }
 .hint { color: var(--muted); font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 11px; }
 
 /* Subtask progress badge on rows/cards */
-.subBadge { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; font-family: "Geist Mono", monospace; }
+.subBadge { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; font-family: "JetBrains Mono", "Geist Mono", monospace; }
 
 /* Board / Kanban */
 .board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 6px; }
 @media (max-width: 900px) { .board { grid-template-columns: 1fr; } }
 .boardCol { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; min-height: 120px; }
 .boardCol.dragover { border-color: var(--accent-soft); background: rgba(117,17,226,.08); }
-.boardColHead { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 4px 4px 10px; font-family: "Geist Mono", monospace; }
+.boardColHead { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 4px 4px 10px; font-family: "JetBrains Mono", "Geist Mono", monospace; }
 .boardColCount { margin-left: auto; background: var(--panel-2); border-radius: 999px; padding: 1px 8px; font-size: 11px; }
 .boardColBody { display: flex; flex-direction: column; gap: 8px; min-height: 40px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
@@ -317,32 +330,290 @@ dialog::backdrop { background: var(--backdrop); }
 .clickableRow.cancelled td { opacity: 0.75; }
 .cancelReason { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; font-style: italic; }
 
-.boardCard { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; cursor: grab; }
+.boardCard { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; cursor: grab; }
 .boardCard:hover { border-color: var(--accent-soft); }
 .boardCard.dragging { opacity: .5; }
 .boardCardTitle { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 .boardCardMeta { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 11px; flex-wrap: wrap; }
-.boardCardMove { margin-top: 8px; width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 4px 6px; font-size: 11px; font-family: inherit; }
+.boardCardMove { margin-top: 8px; width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--ink); border-radius: var(--r-control); padding: 4px 6px; font-size: 11px; font-family: inherit; }
 
 /* Description write/preview tabs */
 .descHead { display: flex; align-items: baseline; justify-content: space-between; }
 .descTabs { display: flex; gap: 4px; }
-.tabBtn { background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); padding: 3px 10px; font-size: 11px; border-radius: 6px; font-family: inherit; }
+.tabBtn { background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); padding: 3px 10px; font-size: 11px; border-radius: var(--r-control); font-family: inherit; }
 .tabBtn.active { color: var(--ink); border-color: var(--accent-soft); }
-.mdPreview { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-height: 90px; font-size: 13px; }
+.mdPreview { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px 12px; min-height: 90px; font-size: 13px; }
 .mdPreview h3, .mdPreview h4, .mdPreview h5, .mdPreview h6 { margin: 6px 0; }
 .mdPreview p { margin: 6px 0; }
 .mdPreview ul, .mdPreview ol { margin: 6px 0; padding-left: 20px; }
-.mdPreview code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 12px; font-family: "Geist Mono", monospace; }
+.mdPreview code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 12px; font-family: "JetBrains Mono", "Geist Mono", monospace; }
 
 /* Subtasks editor */
 .subtaskList { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
-.subtaskRow { display: flex; align-items: center; gap: 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.subtaskRow { display: flex; align-items: center; gap: 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px 10px; }
 .subtaskRow input[type=checkbox] { flex: 0 0 auto; accent-color: var(--accent); }
 .subtaskText { flex: 1; font-size: 13px; }
 .subtaskText.done { text-decoration: line-through; color: var(--muted); }
 .subtaskEmpty { padding: 6px 2px; }
 .subtaskAdd { display: flex; gap: 8px; }
-.subtaskAdd input { flex: 1; background: var(--panel-2); border: 1px solid var(--line); color: var(--ink); border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit; }
+.subtaskAdd input { flex: 1; background: var(--panel-2); border: 1px solid var(--line); color: var(--ink); border-radius: var(--r-control); padding: 8px 10px; font-size: 13px; font-family: inherit; }
 
 .field.row3 { grid-template-columns: 1fr 1fr 1fr; display: grid; gap: 12px; }
+
+/* ================================================================
+   Dashboard ("/")
+   Structural language: square panels, hairline rules, and a mono
+   voice for anything numeric. Prose stays in Geist; every label,
+   count and date is JetBrains Mono so data reads as data.
+   ================================================================ */
+
+::selection { background: var(--accent); color: #fff; }
+
+/* Small caps label used above every block. Encodes hierarchy without
+   another heading size. */
+.eyebrow {
+  margin: 0;
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+a.brandRow { text-decoration: none; color: inherit; border-radius: var(--r-control); }
+a.brandRow:hover .brandMark { color: var(--accent); }
+a.brandRow:hover #title { text-decoration: underline; text-underline-offset: 3px; }
+a.brandRow:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 4px; }
+
+.homeHead {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  padding-bottom: 20px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--line-strong);
+}
+.homeTitle {
+  margin: 6px 0 0;
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.035em;  /* tight display tracking */
+  line-height: 1.15;
+}
+.homeSub { margin: 6px 0 0; font-size: 13px; }
+
+/* --- stat row ------------------------------------------------------ */
+.statRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  border: 1px solid var(--line);
+  border-radius: var(--r-surface);
+  background: var(--panel);
+  margin-bottom: 28px;
+}
+.statTile {
+  padding: 16px 18px;
+  border-right: 1px solid var(--line);
+  text-decoration: none;
+  color: inherit;
+  display: block;
+}
+.statRow > :last-child { border-right: none; }
+a.statTileLink:hover { background: var(--hover-tint); }
+a.statTileLink:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: -2px; }
+.statValue {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 28px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+.statLabel {
+  margin-top: 8px;
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.tone-late { color: var(--blocked); }
+.tone-blocked { color: var(--blocked); }
+.tone-warn { color: var(--medium); }
+.tone-ok { color: var(--muted); }
+
+/* --- the runway ----------------------------------------------------
+   Every dated open task on one 14-day axis, with everything already
+   late gathered to the left of today. The point is to make "what is
+   coming at me" legible without reading the task table. */
+.runway {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 16px 18px 12px;
+  margin-bottom: 28px;
+}
+.runwayHead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.runwayLegend {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 10px; color: var(--muted); letter-spacing: 0.04em;
+}
+.runwayGrid { display: grid; align-items: end; gap: 0; }
+.runwayCol {
+  border-left: 1px solid var(--line);
+  min-height: 62px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 0 2px 4px;
+}
+.runwayCol.isToday { border-left: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.runwayMarks { display: flex; flex-direction: column-reverse; gap: 3px; align-items: center; min-height: 40px; justify-content: flex-start; }
+.runwayMark {
+  display: block;
+  width: 100%;
+  max-width: 22px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--todo);
+}
+.runwayMark.pri-high { background: var(--high); }
+.runwayMark.pri-medium { background: var(--medium); }
+.runwayMark.pri-low { background: var(--low); }
+.runwayMark:hover { outline: 2px solid var(--ink); outline-offset: 1px; }
+.runwayDay {
+  margin-top: 6px;
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  text-align: center;
+  min-height: 12px;
+}
+.runwayCol.isToday .runwayDay { color: var(--accent-soft); }
+.runwayLate {
+  padding: 0 14px 4px 0;
+  margin-right: 6px;
+  text-align: right;
+  border-right: 2px solid var(--line-strong);
+  align-self: stretch;
+  display: flex; flex-direction: column; justify-content: flex-end;
+}
+.runwayLateNum {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 24px; font-weight: 500; line-height: 1; color: var(--muted);
+}
+.runwayLate.has .runwayLateNum { color: var(--blocked); }
+.runwayLateLabel {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 9px; letter-spacing: 0.11em; text-transform: uppercase; color: var(--muted); margin-top: 6px;
+}
+.runwayEmpty { display: flex; flex-direction: column; gap: 6px; }
+
+/* --- attention lists ----------------------------------------------- */
+.attnGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  margin-bottom: 28px;
+}
+.attnBlock { background: var(--panel); padding: 14px 16px 16px; }
+.attnHead { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
+.attnCount {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 12px; color: var(--muted);
+}
+.attnRow {
+  display: grid;
+  grid-template-columns: 8px auto 1fr auto;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  text-decoration: none;
+  color: inherit;
+  font-size: 13px;
+}
+.attnRow:hover { background: var(--hover-tint); }
+.attnRow:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: -2px; }
+.attnDot { width: 8px; height: 8px; border-radius: 50%; align-self: center; }
+.attnId {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 11px; color: var(--muted);
+}
+.attnTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attnProject { display: none; }
+.attnMeta {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 11px; color: var(--muted); white-space: nowrap;
+}
+.attnEmpty { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.attnMore {
+  margin: 8px 0 0;
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 11px; color: var(--muted);
+}
+
+/* --- project tiles -------------------------------------------------- */
+.projectGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  margin-top: 12px;
+}
+.projectTile {
+  background: var(--panel);
+  padding: 16px 18px;
+  text-decoration: none;
+  color: inherit;
+  display: block;
+  transition: background-color .12s ease;
+}
+.projectTile:hover { background: var(--hover-tint); }
+.projectTile:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: -2px; }
+.projectTile.isArchived { opacity: 0.55; }
+.tileTop { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; }
+.tileSwatch { width: 10px; height: 10px; flex-shrink: 0; }
+.tileName { font-weight: 600; font-size: 14px; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tileArchived {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);
+}
+.tileNums { display: flex; align-items: baseline; gap: 8px; }
+.tileBig {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 22px; font-weight: 500; letter-spacing: -0.03em;
+}
+.tilePct { font-family: "JetBrains Mono", "Geist Mono", monospace; font-size: 11px; color: var(--muted); }
+.projectTile .progress {
+  height: 3px; background: var(--line); margin: 10px 0 12px; overflow: hidden; border-radius: 0;
+}
+.projectTile .progressFill { display: block; height: 100%; background: var(--accent); }
+.tileFlags { display: flex; flex-wrap: wrap; gap: 6px; }
+.flag {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 10px; letter-spacing: 0.05em;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.flag.tone-late, .flag.tone-blocked { color: var(--blocked); border-color: color-mix(in srgb, var(--blocked) 45%, transparent); }
+.flag.tone-ok { color: var(--done); border-color: color-mix(in srgb, var(--done) 40%, transparent); }
+.tileWhen {
+  margin-top: 12px;
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 10px; color: var(--muted);
+}
+
+@media (max-width: 560px) {
+  .runwayLegend { display: none; }
+  .homeTitle { font-size: 24px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

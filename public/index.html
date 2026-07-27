@@ -6,7 +6,7 @@
   <title>Project Tracker</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@300;400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
   <link rel="icon" type="image/svg+xml" href="/brand/logos/favicon.svg" />
   <script>
@@ -21,7 +21,9 @@
 <body>
   <header>
     <div class="headerRow">
-      <div class="brandRow">
+      <!-- The glyph is the way home, so it is a real link: middle-click and
+           "open in new tab" work, and the router intercepts the plain click. -->
+      <a class="brandRow" href="/" id="homeLink" title="Overview">
         <!-- Progress glyph: three descending bars. viewBox matches the 2:1
              .brandMark slot; fill=currentColor picks up the accent-soft token. -->
         <svg class="brandMark" viewBox="0 0 147 69" aria-hidden="true">
@@ -33,7 +35,7 @@
           <h1 id="title">Project Tracker</h1>
           <p id="subtitle">Project management tracker <span id="updated" class="muted"></span></p>
         </div>
-      </div>
+      </a>
       <div class="headerControls">
         <div class="projectSwitch">
           <select id="projectSwitcher" title="Switch project"></select>
@@ -54,6 +56,29 @@
   </header>
 
   <main>
+    <!-- Dashboard. Rendered from GET /api/v1/overview by renderHome(). -->
+    <div id="homeView" class="hidden">
+      <div class="homeHead">
+        <div>
+          <p class="eyebrow">Overview</p>
+          <h2 class="homeTitle" id="homeHeadline">Loading…</h2>
+          <p class="homeSub muted" id="homeSubline"></p>
+        </div>
+        <button class="primary" id="homeNewProject">New project</button>
+      </div>
+
+      <section class="statRow" id="homeStats"></section>
+      <section id="homeRunway"></section>
+      <section id="homeAttention"></section>
+
+      <section class="section" id="homeProjectsSection">
+        <div class="section-head"><h2>Projects</h2></div>
+        <div class="projectGrid" id="homeProjectGrid"></div>
+      </section>
+    </div>
+
+    <div id="projectView">
+
     <section class="cards" id="cards"></section>
 
     <section class="section">
@@ -123,6 +148,7 @@
         <tbody id="riskRows"></tbody>
       </table>
     </section>
+    </div>
   </main>
 
   <footer class="siteFooter">

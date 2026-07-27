@@ -70,6 +70,37 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Meta" }
 
+  /overview:
+    get:
+      tags: [meta]
+      operationId: getOverview
+      summary: Cross-project rollup for a dashboard.
+      description: |
+        Everything a dashboard needs in one request: totals, per-project
+        rollups, and the work that needs attention across all projects.
+
+        Exists so a dashboard is one call rather than one per project. The
+        date arithmetic (what counts as overdue, what falls inside the
+        horizon) lives here so every client agrees.
+
+        "Open" means status `todo`, `in_progress` or `blocked`. Done and
+        cancelled tasks are never overdue, whatever their due date.
+      parameters:
+        - name: horizonDays
+          in: query
+          description: How far ahead "due soon" reaches. 0-365.
+          schema: { type: integer, minimum: 0, maximum: 365, default: 7 }
+        - name: limit
+          in: query
+          description: Max items per attention list. Each list still reports its true total.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Overview" }
+
   /projects:
     get:
       tags: [projects]
@@ -783,6 +814,81 @@ components:
         limit:
           type: [integer, "null"]
           description: Null when unlimited.
+
+    Overview:
+      type: object
+      required: [generatedAt, today, horizonDays, totals, projects, attention]
+      properties:
+        generatedAt: { type: string, format: date-time }
+        today:
+          type: string
+          description: Server-local calendar date (YYYY-MM-DD) used for all comparisons.
+        horizonDays: { type: integer }
+        totals:
+          type: object
+          properties:
+            projects: { type: integer }
+            archived: { type: integer }
+            tasks: { type: integer }
+            done: { type: integer }
+            open: { type: integer, description: "todo + in_progress + blocked." }
+            blocked: { type: integer }
+            overdue: { type: integer }
+            dueSoon: { type: integer }
+            openRisks: { type: integer }
+        projects:
+          type: array
+          description: Newest-updated first. Carries every ProjectSummary field plus the counts below.
+          items:
+            allOf:
+              - $ref: "#/components/schemas/ProjectSummary"
+              - type: object
+                properties:
+                  open: { type: integer }
+                  blocked: { type: integer }
+                  overdue: { type: integer }
+                  dueSoon: { type: integer }
+                  byStatus:
+                    type: object
+                    additionalProperties: { type: integer }
+                  unreadable:
+                    type: boolean
+                    description: Present and true if this project's file could not be read. Counts are zero; the rest of the response is still valid.
+        attention:
+          type: object
+          properties:
+            overdue: { $ref: "#/components/schemas/AttentionList" }
+            dueSoon: { $ref: "#/components/schemas/AttentionList" }
+            blocked: { $ref: "#/components/schemas/AttentionList" }
+            risks: { $ref: "#/components/schemas/AttentionList" }
+
+    AttentionList:
+      type: object
+      required: [total, items]
+      properties:
+        total:
+          type: integer
+          description: The real count. May exceed items.length when capped by `limit`.
+        items:
+          type: array
+          items:
+            type: object
+            description: |
+              Carries enough context to link back without another request.
+              Task entries have title/due/priority/status; risk entries have
+              risk/impact/status.
+            properties:
+              project: { type: string }
+              slug: { type: string }
+              color: { type: string }
+              id: { type: string }
+              title: { type: string }
+              risk: { type: string }
+              due: { type: string }
+              priority: { $ref: "#/components/schemas/Priority" }
+              impact: { $ref: "#/components/schemas/Priority" }
+              status: { type: string }
+              owner: { type: string }
 
     Meta:
       type: object

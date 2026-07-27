@@ -117,6 +117,19 @@ server.registerTool('list_projects', {
   return asText(data);
 }));
 
+server.registerTool('get_overview', {
+  title: 'Cross-project overview',
+  description: 'One call for the state of everything: totals, per-project rollups, and what needs attention (overdue, due soon, blocked, open risks) across all projects. Use this to answer "what should I work on" or "what is slipping" without fetching each project.',
+  inputSchema: {
+    horizon_days: z.number().int().min(0).max(365).optional()
+      .describe('How far ahead "due soon" reaches. Default 7.'),
+    limit: z.number().int().min(1).max(100).optional()
+      .describe('Max items per attention list. Each list also reports its true total. Default 10.'),
+  },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, handler(async ({ horizon_days, limit }) =>
+  asText((await client.get('/overview', { query: defined({ horizonDays: horizon_days, limit }) })).data)));
+
 server.registerTool('get_project', {
   title: 'Get project summary',
   description: 'Registry entry and rollup stats for one project. For the full contents use get_project_state.',

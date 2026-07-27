@@ -126,7 +126,7 @@ describe('mcp server against a live tracker', () => {
     const expected = [
       'create_milestone', 'create_project', 'create_risk', 'create_task', 'create_workstream',
       'delete_milestone', 'delete_project', 'delete_risk', 'delete_task', 'delete_workstream',
-      'export_project', 'get_project', 'get_project_state', 'get_task',
+      'export_project', 'get_overview', 'get_project', 'get_project_state', 'get_task',
       'list_milestones', 'list_projects', 'list_risks', 'list_tags', 'list_tasks', 'list_workstreams',
       'update_milestone', 'update_project', 'update_risk', 'update_task', 'update_workstream',
     ].sort();
@@ -147,6 +147,19 @@ describe('mcp server against a live tracker', () => {
     assert.equal(byName.delete_task.annotations.destructiveHint, true);
     assert.equal(byName.delete_project.annotations.destructiveHint, true);
     assert.equal(byName.create_task.annotations.readOnlyHint, false);
+  });
+
+  test('get_overview rolls up every project in one call', async () => {
+    const out = jsonOf(await client.callTool({ name: 'get_overview', arguments: { horizon_days: 30 } }));
+    assert.equal(out.horizonDays, 30);
+    assert.ok(out.totals.tasks >= 1);
+    assert.ok(Array.isArray(out.projects));
+    for (const k of ['overdue', 'dueSoon', 'blocked', 'risks']) {
+      assert.equal(typeof out.attention[k].total, 'number');
+      assert.ok(Array.isArray(out.attention[k].items));
+    }
+    // The seeded project has one blocked-free todo and one open risk.
+    assert.ok(out.attention.risks.items.some((r) => r.id === 'R1'));
   });
 
   test('list_projects returns the seeded project with stats', async () => {

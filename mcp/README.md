@@ -58,14 +58,15 @@ and each tool call then reports an actionable error.
 
 ## Tools
 
-25 tools. Reads are annotated `readOnlyHint`; deletes are annotated
+26 tools. Reads are annotated `readOnlyHint`; deletes are annotated
 `destructiveHint` so clients can prompt before running them.
 
 ### Projects
 
 | Tool | Purpose |
 |---|---|
-| `list_projects` | Every project with stats. **Start here** to get a slug. |
+| `get_overview` | Totals plus what needs attention across every project, in one call. **Start here** for "what should I work on". |
+| `list_projects` | Every project with stats. Use to get a slug. |
 | `get_project` | One project's summary. |
 | `get_project_state` | Whole project in one call, plus an `etag`. |
 | `create_project` | New project; `clone_from` copies structure. |
