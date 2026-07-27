@@ -2,8 +2,25 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- viewport-fit=cover lets the page paint into the notch/home-indicator
+       area; the CSS then pads with env(safe-area-inset-*) so nothing lands
+       underneath them. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Project Tracker</title>
+
+  <!-- PWA -->
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <!-- Two theme-colors so the iOS status bar tracks the active theme. -->
+  <meta name="theme-color" content="#131211" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#fbfaf6" media="(prefers-color-scheme: light)" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <!-- iOS reads its own vendor-prefixed pair and ignores the manifest for
+       both the home-screen icon and standalone mode. -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Tracker" />
+  <link rel="apple-touch-icon" href="/brand/logos/apple-touch-icon.png" />
+
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@300;400;500;600&display=swap" rel="stylesheet" />
@@ -16,6 +33,16 @@
       var theme = saved || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
       document.documentElement.setAttribute('data-theme', theme);
     })();
+  </script>
+  <script>
+    // Registered after load so it never competes with the first paint.
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('/sw.js').catch(function (e) {
+          console.warn('service worker registration failed:', e.message);
+        });
+      });
+    }
   </script>
 </head>
 <body>
@@ -33,7 +60,7 @@
         </svg>
         <div>
           <h1 id="title">Project Tracker</h1>
-          <p id="subtitle">Project management tracker <span id="updated" class="muted"></span></p>
+          <p id="subtitle">Project management tracker</p>
         </div>
       </a>
       <div class="headerControls">

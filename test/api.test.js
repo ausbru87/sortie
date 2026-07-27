@@ -733,6 +733,101 @@ describe('resilience to hand-edited data', () => {
   });
 });
 
+// A PWA breaks silently: serve the manifest as the wrong type and the browser
+// just declines to install, with nothing in the UI to show for it. These pin
+// the parts that have no visible failure mode.
+describe('PWA surface', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('the manifest is served as application/manifest+json', async () => {
+    const r = await s.req('GET', '/manifest.webmanifest');
+    assert.equal(r.status, 200);
+    // Served as octet-stream, browsers ignore it and the app is not installable.
+    assert.match(r.headers.get('content-type'), /application\/manifest\+json/);
+  });
+
+  test('the manifest has what an install prompt requires', async () => {
+    const m = (await s.req('GET', '/manifest.webmanifest')).body;
+    assert.equal(m.name, 'Project Tracker');
+    assert.ok(m.short_name.length <= 12, 'short_name must survive a home screen label');
+    assert.equal(m.start_url, '/');
+    assert.equal(m.scope, '/');
+    assert.equal(m.display, 'standalone');
+    assert.match(m.theme_color, /^#[0-9a-f]{6}$/i);
+    assert.match(m.background_color, /^#[0-9a-f]{6}$/i);
+    // Installability needs a 192 and a 512; Android needs a maskable one or it
+    // pastes the icon onto a white blob.
+    const sizes = m.icons.map((i) => i.sizes);
+    assert.ok(sizes.includes('192x192'), 'needs a 192');
+    assert.ok(sizes.includes('512x512'), 'needs a 512');
+    assert.ok(m.icons.some((i) => i.purpose === 'maskable'), 'needs a maskable icon');
+  });
+
+  test('every icon the manifest names actually exists, as a real PNG', async () => {
+    const m = (await s.req('GET', '/manifest.webmanifest')).body;
+    for (const icon of m.icons) {
+      const res = await fetch(s.base + icon.src);
+      assert.equal(res.status, 200, `${icon.src} is missing`);
+      assert.equal(res.headers.get('content-type'), 'image/png');
+      const buf = Buffer.from(await res.arrayBuffer());
+      assert.equal(buf.subarray(0, 8).toString('binary'), '\x89PNG\r\n\x1a\n', `${icon.src} is not a PNG`);
+      // Trust but verify the declared dimensions, read from the IHDR chunk.
+      const w = buf.readUInt32BE(16);
+      const h = buf.readUInt32BE(20);
+      assert.equal(`${w}x${h}`, icon.sizes, `${icon.src} is ${w}x${h}, manifest says ${icon.sizes}`);
+    }
+  });
+
+  test('the apple-touch-icon exists as a 180px PNG', async () => {
+    // iOS ignores the manifest for the home-screen icon and will not take an
+    // SVG, so this specific file has to be right or you get a screenshot.
+    const res = await fetch(s.base + '/brand/logos/apple-touch-icon.png');
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'image/png');
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.equal(buf.readUInt32BE(16), 180);
+    assert.equal(buf.readUInt32BE(20), 180);
+  });
+
+  test('the service worker is served as JavaScript from the root scope', async () => {
+    const r = await s.req('GET', '/sw.js');
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get('content-type'), /javascript/);
+    // Served from a subdirectory it could not control the whole app.
+    assert.match(r.text, /addEventListener\('fetch'/);
+  });
+
+  test('the service worker never caches the API', async () => {
+    const sw = (await s.req('GET', '/sw.js')).text;
+    assert.match(sw, /\/api\//, 'must recognise API requests');
+    assert.match(sw, /isApi/, 'must route them past the cache');
+  });
+
+  test('index.html carries the iOS and manifest tags', async () => {
+    const html = (await s.req('GET', '/')).text;
+    for (const needle of [
+      'rel="manifest"',
+      'apple-touch-icon',
+      'apple-mobile-web-app-capable',
+      'apple-mobile-web-app-title',
+      'name="theme-color"',
+      'viewport-fit=cover',
+      "register('/sw.js')",
+    ]) {
+      assert.ok(html.includes(needle), `index.html is missing ${needle}`);
+    }
+  });
+
+  test('the removed "last updated" element is gone', async () => {
+    const html = (await s.req('GET', '/')).text;
+    assert.ok(!html.includes('id="updated"'));
+    const js = (await s.req('GET', '/app.js')).text;
+    assert.ok(!js.includes("$('#updated')"), 'no dangling reference to the removed node');
+  });
+});
+
 describe('overview (dashboard rollup)', () => {
   let s;
   // Dates are computed relative to the server's "today" so the suite does not

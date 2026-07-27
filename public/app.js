@@ -137,7 +137,6 @@ function render() {
   $('#title').textContent = (proj && proj.name) || (STATE.meta && STATE.meta.title) || 'Project';
   if (STATE.meta && STATE.meta.subtitle) $('#subtitle').firstChild.textContent = STATE.meta.subtitle + ' ';
   else if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Project management tracker ';
-  $('#updated').textContent = STATE.meta && STATE.meta.updatedAt ? '· updated ' + new Date(STATE.meta.updatedAt).toLocaleString() : '';
 
   renderCards();
   renderFilters();
@@ -879,7 +878,6 @@ async function route() {
     showView('home');
     $('#title').textContent = 'Project Tracker';
     if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Every project, and what needs attention ';
-    $('#updated').textContent = '';
     document.title = 'Project Tracker';
     await renderHome();
     return;
@@ -1065,8 +1063,7 @@ function projectTile(p) {
       el('span', { class: 'tileBig' }, p.done + '/' + p.total),
       el('span', { class: 'tilePct' }, pct + '%')),
     bar,
-    flags,
-    el('div', { class: 'tileWhen' }, p.updatedAt ? 'updated ' + new Date(p.updatedAt).toLocaleDateString() : 'never updated')
+    flags
   );
 }
 

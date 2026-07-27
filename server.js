@@ -77,6 +77,13 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.yaml': 'application/yaml; charset=utf-8',
+  // PWA. The manifest MUST be application/manifest+json -- served as
+  // octet-stream, Safari and Chrome both ignore it and the app is not
+  // installable. PNG is needed for the icons (iOS will not take an SVG for
+  // apple-touch-icon).
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
 };
 
 const STATUS_LABEL = {

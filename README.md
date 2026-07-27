@@ -17,6 +17,7 @@ Node 18+. No `npm install`, no database, no external services.
   and **[openapi.yaml](openapi.yaml)**.
 - Optional bearer-token auth, ETag/`If-Match` optimistic concurrency.
 - An **[MCP server](mcp/)** so agents can drive the tracker.
+- Installable as a **PWA** — works on an iPhone home screen, offline-tolerant.
 
 ## Run it
 
@@ -145,6 +146,36 @@ TRACKER_URL=http://localhost:4173 node index.js    # stdio transport
 
 See [mcp/README.md](mcp/README.md) for client configuration. This is the only part
 of the repo with dependencies — the tracker server itself stays zero-dependency.
+
+## Install it on a phone
+
+The app is a PWA. On iOS open it in **Safari** (Chrome on iOS cannot install
+web apps), then Share → **Add to Home Screen**. It launches without browser
+chrome, keeps its own icon, and tolerates being offline.
+
+Two things are required and easy to get wrong:
+
+- **HTTPS.** Service workers only register over TLS (or on `localhost`), so a
+  bare `http://<ip>:4173` will install the icon but not the offline behaviour.
+- **Correct content types.** The manifest must be served as
+  `application/manifest+json` and the icons as `image/png`, or the browser
+  quietly declines to install with nothing shown in the UI. `server.js` sets
+  both; the test suite pins them.
+
+Caching is **network-first** for everything same-origin and **never** applied to
+`/api/**`. Fresh whenever the phone can reach the server, still opens offline
+from cache, and a deploy can't strand a phone on an old build. Offline you get
+the last-loaded shell and an honest error from the API rather than stale project
+data presented as current.
+
+Icons are generated from the same geometry as the favicon by
+[`tools/make-icons.py`](tools/make-icons.py) (stdlib only, no image library):
+
+```sh
+python3 tools/make-icons.py
+```
+
+Regenerate after changing the glyph or `--accent`.
 
 ## Tests
 
