@@ -28,16 +28,29 @@ if (!BASE) {
 }
 const api = BASE.endsWith('/api/v1') ? BASE : BASE + '/api/v1';
 
-// Which external entities are which. SOSi is the systems integrator the work is
-// delivered through; the rest supply a product or a model.
+// Channel type, not just "partner". In the gov channel an SI, a VAR and an ISV
+// play different roles on the same opportunity, and that distinction is the
+// reason to record the relationship at all.
+//
+//   si:   systems integrator / prime the work is delivered through
+//   isv:  independent software vendor whose product is in the stack
+//   var:  value-added reseller
 const CLASSIFY = {
-  sosi: 'partner:sosi',
-  poolside: 'vendor:poolside',
-  rapidfort: 'vendor:rapidfort',
-  spectrocloud: 'vendor:spectrocloud',
+  sosi: 'si:sosi',
+  poolside: 'isv:poolside',
+  rapidfort: 'isv:rapidfort',
+  spectrocloud: 'isv:spectrocloud',
 };
-// Plain company tags already in use, folded into the namespace.
-const TAG_RENAMES = { rapidfort: 'vendor:rapidfort', spectro: 'vendor:spectrocloud' };
+// Earlier spellings folded forward. Includes the first pass's partner:/vendor:
+// prefixes, so a tree already migrated once lands on the same result.
+const TAG_RENAMES = {
+  rapidfort: 'isv:rapidfort',
+  spectro: 'isv:spectrocloud',
+  'partner:sosi': 'si:sosi',
+  'vendor:poolside': 'isv:poolside',
+  'vendor:rapidfort': 'isv:rapidfort',
+  'vendor:spectrocloud': 'isv:spectrocloud',
+};
 
 const plan = [];
 const act = async (label, fn) => {

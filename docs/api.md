@@ -273,9 +273,25 @@ so **renaming is the only way to change a tag in use**, and it cascades:
 A global rename reaches every project's tasks — otherwise they would be left
 carrying a tag no vocabulary contains, and their next save would fail.
 
-**Existing data was not invalidated.** On first run the server seeds the
-vocabulary — a fixed set of workflow tags globally, and everything else each
-project already used into that project's scope.
+Tag names may contain colons, so a vocabulary can be **namespaced** —
+`si:sosi`, `isv:poolside`, `env:airgap`. The filter understands that:
+
+| `?tag=` | Matches |
+|---|---|
+| `si:sosi` | exactly that tag |
+| `isv:*` | every tag in the `isv` namespace |
+| `*:*` | every namespaced tag |
+| `isv` | exactly `isv` — a bare prefix is **not** a partial match |
+
+**The vocabulary is data, not app design.** It lives in `data/tags.json` (global)
+and in each project document (project-scoped). A fresh deployment gets a small
+**starter set** of workflow tags — `built`, `blocked-external`, `decision`,
+`reference` and so on — written once when `data/tags.json` does not exist.
+Delete any of them and define your own; nothing about the taxonomy is compiled
+in. The same is true of the assignee roster in `data/people.json`.
+
+**Existing data was not invalidated** when the closed vocabulary landed: each
+project's list was seeded from the tags its tasks already used.
 
 ### Task
 

@@ -1040,6 +1040,52 @@ describe('moving and copying a task between projects', () => {
 
 // Assignees are a roster, not free text. The field is routinely plural, and
 // free text let one pair be stored two ways ("Austen + SOSi" / "SOSi + Austen").
+
+// Tags are namespaced (si:sosi, isv:poolside). Exact matching alone would mean
+// one query per namespace to see all partner-touching work.
+describe('namespaced tag filtering', () => {
+  let s;
+  before(async () => {
+    s = await startServer();
+    for (const n of ['si:sosi', 'isv:poolside', 'isv:rapidfort', 'var:flywheel', 'plain']) {
+      await s.api('POST', '/projects/seed/tags', { name: n });
+    }
+    await s.api('POST', '/projects/seed/tasks', { title: 'with si', tags: ['si:sosi'] });
+    await s.api('POST', '/projects/seed/tasks', { title: 'with isv a', tags: ['isv:poolside'] });
+    await s.api('POST', '/projects/seed/tasks', { title: 'with isv b', tags: ['isv:rapidfort'] });
+    await s.api('POST', '/projects/seed/tasks', { title: 'with var', tags: ['var:flywheel'] });
+    await s.api('POST', '/projects/seed/tasks', { title: 'plain only', tags: ['plain'] });
+  });
+  after(() => s.stop());
+
+  const count = async (q) => (await s.api('GET', `/projects/seed/tasks?tag=${encodeURIComponent(q)}`)).body.total;
+
+  test('an exact tag still matches exactly', async () => {
+    assert.equal(await count('si:sosi'), 1);
+    assert.equal(await count('plain'), 1);
+  });
+
+  test('ns:* matches one namespace', async () => {
+    assert.equal(await count('isv:*'), 2, 'both ISVs');
+    assert.equal(await count('si:*'), 1);
+    assert.equal(await count('var:*'), 1);
+  });
+
+  test('*:* matches every namespaced tag but not plain ones', async () => {
+    assert.equal(await count('*:*'), 4, 'si + 2 isv + var, not the plain-only task');
+  });
+
+  test('a namespace prefix without the glob is not a partial match', async () => {
+    // "isv" must not silently behave like "isv:*" -- an exact filter that
+    // matches nothing is honest; one that quietly broadens is not.
+    assert.equal(await count('isv'), 0);
+  });
+
+  test('globs are case-insensitive like exact matches', async () => {
+    assert.equal(await count('ISV:*'), 2);
+  });
+});
+
 describe('assignee roster', () => {
   let s;
   before(async () => { s = await startServer(); });

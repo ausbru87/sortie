@@ -652,6 +652,19 @@ function projectFile(slug) {
 
 const tagKey = (name) => String(name).trim().toLowerCase();
 
+/**
+ * Match a tag against a filter that may be exact, "ns:*" for one namespace, or
+ * "*:*" for any namespaced tag. Only "*" after the colon is special; nothing
+ * else is a wildcard, so ordinary tags keep matching exactly.
+ */
+function tagMatches(tag, filter) {
+  const a = tagKey(tag);
+  const f = tagKey(filter);
+  if (f === '*:*') return a.includes(':');
+  if (f.endsWith(':*')) return a.startsWith(f.slice(0, -1));
+  return a === f;
+}
+
 function loadGlobalTags() {
   if (!fs.existsSync(GLOBAL_TAGS_FILE)) return [];
   let raw;
@@ -930,10 +943,12 @@ function requireProject(slug) {
   return entry;
 }
 
-// Tags that describe *how work is going* rather than what it is about, so they
-// are meaningful in any project. Everything else a project already uses stays
-// project-scoped. Seeded once, on the first run after the tag registry landed;
-// promote or demote freely afterwards, this never runs again.
+// A STARTER SET, not a fixed taxonomy. These describe *how work is going*
+// rather than what it is about, so they are plausible in any project -- but
+// they are only a default. They are written once, on first run when
+// data/tags.json does not yet exist, and never again; delete any you dislike
+// and add your own. Everything about the vocabulary after that is data
+// (data/tags.json plus each project's own list), not code.
 const UNIVERSAL_TAG_SEED = [
   ['built', 'The thing exists and works.'],
   ['blocked-external', 'Waiting on somebody or something outside the team.'],
@@ -1378,7 +1393,11 @@ async function listItems(req, res, { slug, collection }) {
       ['workstream', (t, v) => t.workstream === v],
       ['milestone', (t, v) => t.milestone === v],
       ['owner', (t, v) => String(t.owner || '').toLowerCase() === v.toLowerCase()],
-      ['tag', (t, v) => (t.tags || []).some((x) => x.toLowerCase() === v.toLowerCase())],
+      // Exact, or a namespace glob. Tags are namespaced (si:sosi, isv:poolside),
+      // and with exact matching only, "everything with a partner of any kind"
+      // takes one query per namespace -- which is how a taxonomy stops getting
+      // used. "isv:*" matches a namespace, "*:*" matches every namespaced tag.
+      ['tag', (t, v) => (t.tags || []).some((x) => tagMatches(x, v))],
     ];
     for (const [param, pred] of filters) {
       const v = q.get(param);

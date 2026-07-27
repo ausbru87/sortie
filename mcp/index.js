@@ -64,7 +64,7 @@ const defined = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) =
 // Shared schema fragments
 // ---------------------------------------------------------------------------
 
-const slugArg = z.string().describe('Project slug, e.g. "afcea-mission-ready-ai". Use list_projects to find it.');
+const slugArg = z.string().describe('Project slug, e.g. "my-project". Use list_projects to find the real ones.');
 const ifMatchArg = z.string().optional().describe(
   'Optional ETag from a previous read. If the project changed since, the write fails with precondition_failed instead of overwriting.'
 );
