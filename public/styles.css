@@ -279,18 +279,18 @@ dialog {
 }
 dialog::backdrop { background: var(--backdrop); }
 .dlg-head { padding: 16px 20px; border-bottom: 1px solid var(--line); font-weight: 600; }
-.dlg-body { padding: 18px 20px; display: grid; gap: 12px; }
+.dlg-body { padding: 18px 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
 .dlg-foot { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 10px; }
-.field { display: grid; gap: 5px; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; }
 .field label { font-size: 12px; color: var(--muted); }
-.field input, .field select, .field textarea {
+.field input:not([type=checkbox]):not([type=radio]), .field select, .field textarea {
   background: var(--panel-2); border: 1px solid var(--line); color: var(--ink);
   border-radius: var(--r-control); padding: 9px 10px; font-size: 13px; width: 100%; font-family: inherit;
 }
 .field input:focus, .field select:focus, .field textarea:focus {
   outline: none; border-color: var(--accent-soft);
 }
-.field.row2 { grid-template-columns: 1fr 1fr; display: grid; gap: 12px; }
+.field.row2 { grid-template-columns: repeat(2, minmax(0, 1fr)); display: grid; gap: 12px; }
 .muted { color: var(--muted); }
 .right { text-align: right; }
 .progress { height: 8px; background: var(--panel-2); border-radius: 999px; overflow: hidden; margin-top: 8px; }
@@ -358,7 +358,7 @@ dialog::backdrop { background: var(--backdrop); }
 .subtaskAdd { display: flex; gap: 8px; }
 .subtaskAdd input { flex: 1; background: var(--panel-2); border: 1px solid var(--line); color: var(--ink); border-radius: var(--r-control); padding: 8px 10px; font-size: 13px; font-family: inherit; }
 
-.field.row3 { grid-template-columns: 1fr 1fr 1fr; display: grid; gap: 12px; }
+.field.row3 { grid-template-columns: repeat(3, minmax(0, 1fr)); display: grid; gap: 12px; }
 
 /* ================================================================
    Dashboard ("/")
@@ -693,6 +693,15 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
 
   .attnGrid, .projectGrid { grid-template-columns: 1fr; }
 
+  /* The filter bar's controls have intrinsic widths wider than a phone, so the
+     row pushed the whole document sideways. Let them shrink and wrap, and give
+     search its own line. */
+  .bar { flex-wrap: wrap; }
+  .bar > * { min-width: 0; }
+  .bar select, .bar input { flex: 1 1 132px; }
+  .bar #search { flex: 1 1 100%; }
+  .bar button { flex: 1 1 100%; }
+
   /* Comfortable touch targets. */
   .bar button, .bar select, .bar input, .dlg-foot button { min-height: 40px; }
   .clickableRow td, #taskRows td { padding-top: 11px; padding-bottom: 11px; }
@@ -732,7 +741,14 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
    and Remove button out of line with it. */
 .subtaskRow { flex-direction: column; align-items: stretch; gap: 8px; }
 .subtaskHead { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.subtaskHead input[type=checkbox] { flex: 0 0 auto; accent-color: var(--accent); }
+.subtaskHead input[type=checkbox] {
+  flex: 0 0 auto;
+  width: auto;          /* .field input sets width:100%, which is meant for
+                           text controls; on a checkbox it consumed the row */
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
 
 .subtaskText {
   flex: 1;
@@ -838,8 +854,12 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
 .tagChip.isFull { opacity: 0.32; cursor: not-allowed; }
 .tagChip:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
 
-.tagPickerFoot { display: flex; gap: 8px; margin-top: 8px; }
-.tagPickerFoot input { flex: 1; min-width: 0; }
+.tagPickerFoot { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+/* The name field must keep a usable width: as a flex item under .field's
+   width:100% it collapsed to a sliver next to the scope select. */
+.tagPickerFoot input { flex: 1 1 150px; min-width: 120px; width: auto; }
+.tagPickerFoot select { flex: 0 0 auto; width: auto; }
+.tagPickerFoot button { flex: 0 0 auto; white-space: nowrap; }
 .tagPickerFoot input, .tagPickerFoot select {
   background: var(--panel-2);
   border: 1px solid var(--line);
@@ -850,3 +870,10 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
   font-family: inherit;
 }
 .hint.atLimit { color: var(--blocked); }
+
+/* Move/copy sits left of the confirming actions, like Delete elsewhere. */
+.dlgMove { display: flex; gap: 6px; margin-right: auto; align-items: center; }
+.dlgMove select { max-width: 170px; background: var(--panel-2); border: 1px solid var(--line);
+  color: var(--ink); border-radius: var(--r-control); padding: 7px 9px; font-size: 12px; font-family: inherit; }
+.dlgMove button { padding: 7px 12px; font-size: 12px; }
+@media (max-width: 760px) { .dlgMove { flex: 1 1 100%; margin-right: 0; order: -1; } .dlgMove select { flex: 1; max-width: none; } }

@@ -8,6 +8,11 @@ exports/
 node_modules/
 *.log
 
+# Playwright output
+uitest/shots/
+uitest/test-results/
+uitest/playwright-report/
+
 # OS / editor
 .DS_Store
 *.swp

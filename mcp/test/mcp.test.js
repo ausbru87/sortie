@@ -130,6 +130,7 @@ describe('mcp server against a live tracker', () => {
       'delete_milestone', 'delete_project', 'delete_risk', 'delete_tag', 'delete_task', 'delete_workstream',
       'export_project', 'get_overview', 'get_project', 'get_project_state', 'get_task',
       'list_milestones', 'list_projects', 'list_risks', 'list_tags', 'list_tasks', 'list_workstreams',
+      'move_task',
       'update_milestone', 'update_project', 'update_risk', 'update_task', 'update_workstream',
     ].sort();
     assert.deepEqual(names, expected);
@@ -346,6 +347,28 @@ describe('mcp server against a live tracker', () => {
     assert.equal(jsonOf(await client.callTool({
       name: 'delete_project', arguments: { slug: p.slug },
     })).deleted, p.slug);
+  });
+
+  test('move_task reports what could not be carried across', async () => {
+    const proj = jsonOf(await client.callTool({ name: 'create_project', arguments: { name: 'Elsewhere' } }));
+    // A dedicated tag: reusing 'seed' would perturb the usage count another
+    // test asserts on.
+    jsonOf(await client.callTool({
+      name: 'create_tag', arguments: { name: 'movable', scope: 'project', slug: 'mcp-seed' },
+    }));
+    const task = jsonOf(await client.callTool({
+      name: 'create_task', arguments: { slug: 'mcp-seed', title: 'to move', workstream: 'WS1', tags: ['movable'] },
+    }));
+    const r = jsonOf(await client.callTool({
+      name: 'move_task', arguments: { slug: 'mcp-seed', task_id: task.id, target: proj.slug, mode: 'copy' },
+    }));
+    assert.equal(r.mode, 'copy');
+    assert.equal(r.to, proj.slug);
+    // Elsewhere has no Platform workstream and no 'seed' tag, so both are lost
+    // -- and the report has to say so rather than leave it to be discovered.
+    assert.equal(r.report.clearedWorkstream, 'Platform');
+    assert.deepEqual(r.report.droppedTags, ['movable']);
+    assert.deepEqual(r.task.tags, []);
   });
 
   test('export_project returns Markdown text, not JSON', async () => {

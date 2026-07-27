@@ -689,6 +689,7 @@ function openTaskDialog(task) {
     $('#cancelledReason').value = '';
   }
   editingTags = task && Array.isArray(task.tags) ? task.tags.slice() : [];
+  renderMoveTargets();
   renderTagPicker();
   setDescTab('write');
   renderSubtaskList();
@@ -793,6 +794,9 @@ function wire() {
 
   $('#descWriteTab').addEventListener('click', () => setDescTab('write'));
   $('#descPreviewTab').addEventListener('click', () => setDescTab('preview'));
+
+  $('#taskMoveBtn').addEventListener('click', () => transferTask('move'));
+  $('#taskCopyBtn').addEventListener('click', () => transferTask('copy'));
 
   $('#newTagAdd').addEventListener('click', addTagFromPicker);
   $('#newTagName').addEventListener('keydown', (e) => {
@@ -1260,6 +1264,49 @@ async function addTagFromPicker() {
     await loadVocabulary();
     if (editingTags.length < MAX_TAGS) editingTags.push(name);
     renderTagPicker();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Moving a task to another project
+//
+// Ids, workstreams, milestones and tags are all project-scoped, so a transfer
+// is never a straight copy: the server re-points what it can by name and drops
+// what it cannot. It reports both, and we tell the user rather than letting
+// them discover a silently emptied field later.
+// ---------------------------------------------------------------------------
+
+function renderMoveTargets() {
+  const sel = $('#taskMoveTarget');
+  const wrap = $('#taskMoveWrap');
+  if (!sel || !wrap) return;
+  const others = PROJECTS.filter((p) => p.slug !== CURRENT_SLUG && !p.archived);
+  // Nothing to move to, and no task yet to move: hide the whole control.
+  wrap.classList.toggle('hidden', others.length === 0 || !editingTaskId);
+  sel.innerHTML = '';
+  others.forEach((p) => sel.append(el('option', { value: p.slug }, p.name)));
+}
+
+async function transferTask(mode) {
+  const target = $('#taskMoveTarget').value;
+  if (!editingTaskId || !target) return;
+  const targetName = PROJECTS.find((p) => p.slug === target)?.name || target;
+  const verb = mode === 'copy' ? 'Copy' : 'Move';
+  if (!confirm(`${verb} ${editingTaskId} to "${targetName}"?`)) return;
+  try {
+    const r = await papi('POST', 'tasks/' + editingTaskId + '/transfer', { target, mode });
+    const lost = [];
+    if (r.report.clearedWorkstream) lost.push(`workstream "${r.report.clearedWorkstream}"`);
+    if (r.report.clearedMilestone) lost.push(`milestone "${r.report.clearedMilestone}"`);
+    if (r.report.droppedTags.length) lost.push(`tags ${r.report.droppedTags.join(', ')}`);
+    $('#taskDlg').close();
+    if (mode === 'move') await refresh(); else await refresh();
+    alert(
+      `${verb === 'Copy' ? 'Copied' : 'Moved'} to "${targetName}" as ${r.task.id}.` +
+      (lost.length ? `\n\nNot carried over (they do not exist there): ${lost.join('; ')}.` : '')
+    );
   } catch (err) {
     alert(err.message);
   }

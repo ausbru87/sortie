@@ -277,6 +277,22 @@ server.registerTool('update_task', {
   asText((await client.patch(`/projects/${slug}/tasks/${task_id}`,
     defined({ ...rest, cancelledReason: cancelled_reason }), { ifMatch: if_match })).data)));
 
+server.registerTool('move_task', {
+  title: 'Move or copy a task to another project',
+  description: 'Move a task to a different project, or copy it. Ids, workstreams, milestones and tags are all project-scoped, so the task is renumbered in the target, its workstream/milestone are re-pointed to a same-named one if the target has it and cleared otherwise, and tags survive only if the target knows them. The response reports everything that could not be carried over.',
+  inputSchema: {
+    slug: slugArg,
+    task_id: z.string().describe('Task to transfer, e.g. T12.'),
+    target: z.string().describe('Slug of the destination project.'),
+    mode: z.enum(['move', 'copy']).default('move')
+      .describe('"move" removes it from the source; "copy" leaves the original in place.'),
+    if_match: ifMatchArg,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+}, handler(async ({ slug, task_id, target, mode, if_match }) =>
+  asText((await client.post(`/projects/${slug}/tasks/${task_id}/transfer`,
+    defined({ target, mode }), { ifMatch: if_match })).data)));
+
 server.registerTool('delete_task', {
   title: 'Delete task',
   description: 'Permanently delete a task. Prefer setting status to "cancelled" with a reason if you want to keep the record.',

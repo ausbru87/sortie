@@ -1450,6 +1450,95 @@ async function deleteGlobalTag(req, res, { name }) {
   res.end();
 }
 
+
+/** Lock two projects at once, in a stable order so opposing moves can't deadlock. */
+function withTwoProjects(a, b, fn) {
+  const [first, second] = [assertSlug(a), assertSlug(b)].sort();
+  return withLock('project:' + first, () => withLock('project:' + second, async () => {
+    const data = { [a]: loadProject(a), [b]: loadProject(b) };
+    const dirty = new Set();
+    const out = await fn({ data, save: (slug) => dirty.add(slug) });
+    for (const slug of dirty) persistProject(slug, data[slug]);
+    return out;
+  }));
+}
+
+// POST /api/v1/projects/:slug/tasks/:id/transfer  { target, mode }
+//
+// Move or copy a task into another project. Ids, workstreams, milestones and
+// tags are all project-scoped, so none of them can be carried over blindly:
+//   - the task gets a fresh id in the target;
+//   - workstream/milestone are re-pointed to a same-NAMED one if the target has
+//     it, and cleared otherwise;
+//   - tags survive only if the target's vocabulary has them.
+// Everything that could not be carried is reported back rather than dropped
+// silently, so the caller can see what the transfer cost.
+async function transferTask(req, res, { slug, id }) {
+  requireProject(slug);
+  const body = await readBody(req);
+  const errs = new FieldErrors();
+  const mode = optionalEnum(errs, body, 'mode', ['move', 'copy']) || 'move';
+  if (body.target == null) errs.add('target', 'is required');
+  const target = String(body.target || '');
+  if (body.target != null && !SLUG_RE.test(target)) errs.add('target', 'must be a valid project slug');
+  errs.throwIfAny();
+  if (target === slug) throw badRequest('same_project', 'the target project is the source project');
+  requireProject(target);
+
+  const result = await withTwoProjects(slug, target, ({ data, save }) => {
+    const src = data[slug];
+    const dst = data[target];
+    checkIfMatch(req, src);
+
+    const task = src.tasks.find((t) => t.id === id);
+    if (!task) throw notFound('no such task: ' + id);
+
+    const report = { droppedTags: [], clearedWorkstream: null, clearedMilestone: null,
+                     remappedWorkstream: null, remappedMilestone: null };
+
+    const copy = JSON.parse(JSON.stringify(task));
+    copy.id = allocateId(dst, 'task');
+    copy.subtasks = (copy.subtasks || []).map((st) => ({ ...st, id: allocateId(dst, 'subtask') }));
+
+    // Re-point structural references by name where the target has an equivalent.
+    for (const [field, coll, kind] of [['workstream', 'workstreams', 'Workstream'], ['milestone', 'milestones', 'Milestone']]) {
+      const ref = copy[field];
+      if (!ref) { copy[field] = ''; continue; }
+      const from = (src[coll] || []).find((x) => x.id === ref);
+      const match = from && (dst[coll] || []).find((x) => x.name.toLowerCase() === String(from.name).toLowerCase());
+      if (match) {
+        copy[field] = match.id;
+        report['remapped' + kind] = { from: ref, to: match.id, name: match.name };
+      } else {
+        copy[field] = '';
+        report['cleared' + kind] = from ? from.name : ref;
+      }
+    }
+
+    // Tags are a closed vocabulary per project; keep only what the target knows.
+    const vocab = vocabularyFor(dst);
+    const keep = [];
+    for (const tag of copy.tags || []) {
+      if (vocab.has(tagKey(tag))) keep.push(tag);
+      else report.droppedTags.push(tag);
+    }
+    copy.tags = keep;
+
+    dst.tasks.push(copy);
+    save(target);
+
+    if (mode === 'move') {
+      src.tasks.splice(src.tasks.indexOf(task), 1);
+      save(slug);
+    }
+    return { mode, from: slug, to: target, sourceId: id, task: copy, report };
+  });
+
+  sendJson(res, 201, result, {
+    Location: API_BASE + '/projects/' + target + '/tasks/' + result.task.id,
+  });
+}
+
 // GET /api/v1/projects/:slug/tags
 //
 // The vocabulary available to this project -- global plus project-scoped --
@@ -1700,6 +1789,7 @@ const ROUTES = [
   { re: /^\/projects\/([^/]+)\/export$/,             params: ['slug'], GET: exportProject },
   { re: new RegExp('^/projects/([^/]+)/(' + COLLECTION_NAMES + ')$'), params: ['slug', 'collection'],
     GET: listItems, POST: createItem },
+  { re: /^\/projects\/([^/]+)\/tasks\/([^/]+)\/transfer$/, params: ['slug', 'id'], POST: transferTask },
   { re: new RegExp('^/projects/([^/]+)/(' + COLLECTION_NAMES + ')/([^/]+)$'), params: ['slug', 'collection', 'id'],
     GET: getItem, PATCH: updateItem, DELETE: deleteItem },
 ];

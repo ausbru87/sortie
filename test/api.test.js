@@ -909,6 +909,126 @@ describe('PWA surface', () => {
 
 // Tags are a closed vocabulary: free text is what produced 44 distinct tags
 // across 67 tasks, 18 of them used exactly once.
+
+// Ids, workstreams, milestones and tags are all project-scoped, so a task
+// cannot be carried across a project boundary unchanged. What cannot come with
+// it must be reported, not dropped quietly.
+describe('moving and copying a task between projects', () => {
+  let s;
+  before(async () => {
+    s = await startServer();
+    await s.api('POST', '/projects', { name: 'Target' });
+    // Target shares one workstream NAME with seed, and one tag.
+    await s.api('POST', '/projects/target/workstreams', { name: 'Platform' });
+    await s.api('POST', '/projects/target/tags', { name: 'alpha' });
+  });
+  after(() => s.stop());
+
+  const mkTask = (extra) => s.api('POST', '/projects/seed/tasks',
+    Object.assign({ title: 'transfer me', workstream: 'WS1', milestone: 'M1', tags: ['alpha', 'beta'],
+                    subtasks: [{ text: 'step' }] }, extra));
+
+  test('copy leaves the original in place and creates a new task', async () => {
+    const src = await mkTask({ title: 'copy me' });
+    const r = await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`,
+      { target: 'target', mode: 'copy' });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.mode, 'copy');
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${src.body.id}`)).status, 200, 'original survives');
+    assert.equal((await s.api('GET', `/projects/target/tasks/${r.body.task.id}`)).status, 200);
+    assert.equal(r.body.task.title, 'copy me');
+  });
+
+  test('move removes the original', async () => {
+    const src = await mkTask({ title: 'move me' });
+    const r = await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, { target: 'target' });
+    assert.equal(r.body.mode, 'move', 'move is the default');
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${src.body.id}`)).status, 404);
+    assert.equal((await s.api('GET', `/projects/target/tasks/${r.body.task.id}`)).status, 200);
+  });
+
+  test('the task gets a fresh id from the target sequence', async () => {
+    const src = await mkTask({ title: 'renumber' });
+    const r = await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, { target: 'target', mode: 'copy' });
+    // Ids are per-project, so reusing the source id could collide with a task
+    // that already exists in the target.
+    const targetIds = (await s.api('GET', '/projects/target/tasks')).body.tasks.map((t) => t.id);
+    assert.equal(new Set(targetIds).size, targetIds.length, 'no duplicate ids in the target');
+    assert.ok(targetIds.includes(r.body.task.id));
+  });
+
+  test('a workstream is re-pointed when the target has one of the same name', async () => {
+    const src = await mkTask({ title: 'remap ws' });
+    const r = await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, { target: 'target', mode: 'copy' });
+    assert.equal(r.body.report.remappedWorkstream.name, 'Platform');
+    const moved = (await s.api('GET', `/projects/target/tasks/${r.body.task.id}`)).body;
+    const ws = (await s.api('GET', '/projects/target/workstreams')).body.workstreams.find((w) => w.name === 'Platform');
+    assert.equal(moved.workstream, ws.id, 'points at the TARGET id, not the source one');
+  });
+
+  test('a milestone with no counterpart is cleared and reported', async () => {
+    const src = await mkTask({ title: 'clear ms' });
+    const r = await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, { target: 'target', mode: 'copy' });
+    assert.equal(r.body.report.clearedMilestone, 'Alpha', 'names what was lost');
+    assert.equal(r.body.task.milestone, '');
+  });
+
+  test('tags outside the target vocabulary are dropped and reported', async () => {
+    const src = await mkTask({ title: 'tags' });
+    const r = await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, { target: 'target', mode: 'copy' });
+    assert.deepEqual(r.body.task.tags, ['alpha'], 'only the tag the target knows');
+    assert.deepEqual(r.body.report.droppedTags, ['beta']);
+    // And the result must be valid in the target: re-saving it must not 422.
+    assert.equal((await s.api('PATCH', `/projects/target/tasks/${r.body.task.id}`, { owner: 'x' })).status, 200);
+  });
+
+  test('subtasks come across with target-scoped ids', async () => {
+    const src = await mkTask({ title: 'subs' });
+    const r = await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, { target: 'target', mode: 'copy' });
+    assert.equal(r.body.task.subtasks.length, 1);
+    assert.equal(r.body.task.subtasks[0].text, 'step');
+    // The id is reallocated from the TARGET's sequence. It may coincide with
+    // the source's by chance -- both count from 1 -- so the invariant to assert
+    // is uniqueness within the target, not difference from the source.
+    const all = (await s.api('GET', '/projects/target/tasks')).body.tasks
+      .flatMap((t) => (t.subtasks || []).map((x) => x.id));
+    assert.equal(new Set(all).size, all.length, `duplicate subtask ids in target: ${all}`);
+  });
+
+  test('transferring to the same project is refused', async () => {
+    const src = await mkTask({ title: 'self' });
+    const r = await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, { target: 'seed' });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error.code, 'same_project');
+  });
+
+  test('unknown target, unknown task and a bad mode are all rejected', async () => {
+    const src = await mkTask({ title: 'bad args' });
+    assert.equal((await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, { target: 'ghost' })).status, 404);
+    assert.equal((await s.api('POST', '/projects/seed/tasks/T9999/transfer', { target: 'target' })).status, 404);
+    assert.equal((await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, { target: 'target', mode: 'teleport' })).status, 422);
+    assert.equal((await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, {})).status, 422);
+  });
+
+  test('a failed move leaves the source untouched', async () => {
+    const src = await mkTask({ title: 'atomic' });
+    await s.api('POST', `/projects/seed/tasks/${src.body.id}/transfer`, { target: 'ghost' });
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${src.body.id}`)).status, 200);
+  });
+
+  test('concurrent moves in opposite directions do not deadlock', async () => {
+    const a = await mkTask({ title: 'a-to-b' });
+    const b = await s.api('POST', '/projects/target/tasks', { title: 'b-to-a' });
+    // Locks are taken in a stable order; without that these two could wedge.
+    const [r1, r2] = await Promise.all([
+      s.api('POST', `/projects/seed/tasks/${a.body.id}/transfer`, { target: 'target' }),
+      s.api('POST', `/projects/target/tasks/${b.body.id}/transfer`, { target: 'seed' }),
+    ]);
+    assert.equal(r1.status, 201);
+    assert.equal(r2.status, 201);
+  });
+});
+
 describe('tag vocabulary', () => {
   let s;
   before(async () => { s = await startServer(); });
