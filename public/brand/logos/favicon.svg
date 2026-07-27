@@ -1,14 +1,16 @@
-<!-- Favicon: the app's progress glyph (three descending bars) on the dark ink
-     surface. The colours are literals because a favicon is loaded outside the
-     document and cannot read CSS custom properties; they mirror the bg and
-     accent tokens in public/styles.css.
-     (Note: no double hyphens in this comment - illegal inside XML comments,
-     and an SVG is parsed as strict XML.) -->
+<!-- SORTIE mission tally gate. Four uprights and a diagonal fifth, each upright
+     kerf-cut where the slash crosses, so it reads as a stencil plate.
+     Colours are literals because a favicon is loaded outside the document and
+     cannot read CSS custom properties; they mirror the bg and accent tokens.
+     Geometry is the single source of truth shared with tools/make-icons.py.
+     (No double hyphens in this comment - illegal inside XML comments.) -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <rect width="64" height="64" rx="14" fill="#0B0B0B"/>
   <g fill="#7511E2">
-    <rect x="14" y="19" width="36" height="6" rx="3"/>
-    <rect x="14" y="29" width="25" height="6" rx="3"/>
-    <rect x="14" y="39" width="15" height="6" rx="3"/>
+    <rect x="12" y="12" width="4" height="24"/><rect x="12" y="44" width="4" height="8"/>
+    <rect x="24" y="12" width="4" height="20"/><rect x="24" y="40" width="4" height="12"/>
+    <rect x="36" y="12" width="4" height="12"/><rect x="36" y="32" width="4" height="20"/>
+    <rect x="48" y="12" width="4" height="8"/><rect x="48" y="28" width="4" height="24"/>
   </g>
+  <line x1="10" y1="42" x2="54" y2="22" stroke="#7511E2" stroke-width="6"/>
 </svg>

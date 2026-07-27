@@ -94,7 +94,7 @@ header {
 }
 
 .brandRow { display: flex; align-items: center; gap: 14px; }
-.brandMark { width: 30px; height: 15px; color: var(--accent-soft); flex-shrink: 0; }
+.brandMark { width: 26px; height: 26px; color: var(--accent-soft); flex-shrink: 0; }
 
 .headerRow { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .headerControls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -167,6 +167,15 @@ header {
 .themeToggle svg { width: 14px; height: 14px; }
 
 header h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+/* On the dashboard the h1 is the wordmark, so it is set in the utility face,
+   uppercase and widely tracked -- a designator, not a heading. On a project
+   page the same element carries the project's name and stays in Geist. */
+#homeView:not(.hidden) ~ * #title, body:has(#homeView:not(.hidden)) header #title {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  font-size: 17px;
+}
 header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
 
 main { padding: 24px 28px; max-width: 1200px; margin: 0 auto; }
@@ -181,7 +190,7 @@ main { padding: 24px 28px; max-width: 1200px; margin: 0 auto; }
   border-top: 1px solid var(--line);
   margin-top: 12px;
 }
-.footerMark { width: 22px; height: auto; color: var(--muted); }
+.footerMark { width: 18px; height: 18px; color: var(--muted); }
 .footerLabel {
   font-family: "JetBrains Mono", "Geist Mono", monospace;
   font-size: 11px;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the app icons from the same geometry as public/brand/logos/favicon.svg.
+"""Render the SORTIE app icons from the same geometry as public/brand/logos/favicon.svg.
 
 PNGs are required, not just the SVG favicon: iOS ignores SVG for
 `apple-touch-icon`, and the manifest wants raster icons for the install prompt.
@@ -23,9 +23,39 @@ BG = (0x0B, 0x0B, 0x0B, 255)        # matches --bg ink surface
 FG = (0x75, 0x11, 0xE2, 255)        # matches --accent
 SS = 4                               # supersampling factor
 
-# Glyph geometry in a 64-unit box, identical to favicon.svg.
-BARS = [(14, 19, 36, 6), (14, 29, 25, 6), (14, 39, 15, 6)]
-BAR_R = 3
+# SORTIE mark: a mission tally gate -- four uprights and a diagonal fifth --
+# with each upright kerf-cut where the slash crosses it, so it reads as a
+# stencil plate rather than a hand scrawl.
+#
+# Geometry in a 64-unit box, identical to favicon.svg. Every upright edge is a
+# multiple of 4: at 16px the 64-box samples 4:1, so those land exactly on pixel
+# boundaries and stay crisp. The diagonal is the one off-grid element, which is
+# fine -- it is solid mass and can absorb the softening.
+UPRIGHTS = [
+    (12, 12, 4, 24), (12, 44, 4, 8),
+    (24, 12, 4, 20), (24, 40, 4, 12),
+    (36, 12, 4, 12), (36, 32, 4, 20),
+    (48, 12, 4, 8),  (48, 28, 4, 24),
+]
+SLASH = (10, 42, 54, 22, 6)   # x1, y1, x2, y2, stroke width
+
+
+def in_butt_stroke(px, py, x1, y1, x2, y2, half):
+    """Inside a stroked segment with BUTT caps.
+
+    Clamping the projection would give round caps (a capsule). SVG's default
+    linecap is butt, so the PNGs would not match the SVG, and rounded ends read
+    softer than the square language everything else here uses.
+    """
+    dx, dy = x2 - x1, y2 - y1
+    L2 = dx * dx + dy * dy
+    if L2 == 0:
+        return False
+    t = ((px - x1) * dx + (py - y1) * dy) / L2
+    if t < 0.0 or t > 1.0:
+        return False            # past an end: butt cap, not round
+    ox, oy = px - (x1 + t * dx), py - (y1 + t * dy)
+    return (ox * ox + oy * oy) <= half * half
 
 
 def rounded_rect_coverage(px, py, x, y, w, h, r):
@@ -62,15 +92,19 @@ def render(size, bg_radius_frac, glyph_scale=1.0):
     unit = size / 64.0
     bg_r = size * bg_radius_frac
     buf = bytearray(size * size * 4)
+    cx = cy = size / 2.0
 
-    # Precompute glyph rects in pixel space, scaled about the centre.
+    def scale_pt(x, y):
+        return cx + (x * unit - cx) * glyph_scale, cy + (y * unit - cy) * glyph_scale
+
     rects = []
-    for (x, y, w, h) in BARS:
-        px, py, pw, ph = x * unit, y * unit, w * unit, h * unit
-        cx, cy = size / 2.0, size / 2.0
-        px = cx + (px - cx) * glyph_scale
-        py = cy + (py - cy) * glyph_scale
-        rects.append((px, py, pw * glyph_scale, ph * glyph_scale, BAR_R * unit * glyph_scale))
+    for (x, y, w, h) in UPRIGHTS:
+        px, py = scale_pt(x, y)
+        rects.append((px, py, w * unit * glyph_scale, h * unit * glyph_scale))
+
+    sx1, sy1 = scale_pt(SLASH[0], SLASH[1])
+    sx2, sy2 = scale_pt(SLASH[2], SLASH[3])
+    half = SLASH[4] * unit * glyph_scale / 2.0
 
     step = 1.0 / SS
     offset = step / 2.0
@@ -88,15 +122,18 @@ def render(size, bg_radius_frac, glyph_scale=1.0):
                             inside_bg += 1
                     else:
                         inside_bg += 1
-                    for (rx, ry, rw, rh, rr) in rects:
-                        if rounded_rect_coverage(px, py, rx, ry, rw, rh, rr):
-                            inside_fg += 1
+                    hit = False
+                    for (rx, ry, rw, rh) in rects:
+                        if rx <= px <= rx + rw and ry <= py <= ry + rh:
+                            hit = True
                             break
+                    if not hit and in_butt_stroke(px, py, sx1, sy1, sx2, sy2, half):
+                        hit = True
+                    if hit:
+                        inside_fg += 1
             total = SS * SS
             a_bg = inside_bg / total
             a_fg = inside_fg / total
-            # Composite foreground over background, then the whole thing over
-            # transparency so rounded corners stay clean.
             r = FG[0] * a_fg + BG[0] * (1 - a_fg)
             g = FG[1] * a_fg + BG[1] * (1 - a_fg)
             b = FG[2] * a_fg + BG[2] * (1 - a_fg)

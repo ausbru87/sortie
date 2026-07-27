@@ -1025,9 +1025,9 @@ async function route() {
 
   if (!slug) {
     showView('home');
-    $('#title').textContent = 'Project Tracker';
+    $('#title').textContent = 'SORTIE';
     if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Every project, and what needs attention ';
-    document.title = 'Project Tracker';
+    document.title = 'SORTIE';
     await renderHome();
     return;
   }

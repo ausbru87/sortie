@@ -6,7 +6,7 @@
        area; the CSS then pads with env(safe-area-inset-*) so nothing lands
        underneath them. -->
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Project Tracker</title>
+  <title>SORTIE</title>
 
   <!-- PWA -->
   <link rel="manifest" href="/manifest.webmanifest" />
@@ -18,7 +18,7 @@
        both the home-screen icon and standalone mode. -->
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="Tracker" />
+  <meta name="apple-mobile-web-app-title" content="SORTIE" />
   <link rel="apple-touch-icon" href="/brand/logos/apple-touch-icon.png" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -50,16 +50,21 @@
     <div class="headerRow">
       <!-- The glyph is the way home, so it is a real link: middle-click and
            "open in new tab" work, and the router intercepts the plain click. -->
-      <a class="brandRow" href="/" id="homeLink" title="Overview">
-        <!-- Progress glyph: three descending bars. viewBox matches the 2:1
-             .brandMark slot; fill=currentColor picks up the accent-soft token. -->
-        <svg class="brandMark" viewBox="0 0 147 69" aria-hidden="true">
-          <rect x="0" y="0"  width="147" height="15" rx="7.5" fill="currentColor" />
-          <rect x="0" y="27" width="100" height="15" rx="7.5" fill="currentColor" />
-          <rect x="0" y="54" width="60"  height="15" rx="7.5" fill="currentColor" />
+      <a class="brandRow" href="/" id="homeLink" title="SORTIE — overview">
+        <!-- SORTIE mission tally gate: four uprights and a diagonal fifth, each
+             upright kerf-cut where the slash crosses. Same geometry as the
+             favicon and tools/make-icons.py. -->
+        <svg class="brandMark" viewBox="0 0 64 64" aria-hidden="true">
+          <g fill="currentColor">
+            <rect x="12" y="12" width="4" height="24"/><rect x="12" y="44" width="4" height="8"/>
+            <rect x="24" y="12" width="4" height="20"/><rect x="24" y="40" width="4" height="12"/>
+            <rect x="36" y="12" width="4" height="12"/><rect x="36" y="32" width="4" height="20"/>
+            <rect x="48" y="12" width="4" height="8"/><rect x="48" y="28" width="4" height="24"/>
+          </g>
+          <line x1="10" y1="42" x2="54" y2="22" stroke="currentColor" stroke-width="6"/>
         </svg>
         <div>
-          <h1 id="title">Project Tracker</h1>
+          <h1 id="title">SORTIE</h1>
           <p id="subtitle">Project management tracker</p>
         </div>
       </a>
@@ -179,11 +184,15 @@
   </main>
 
   <footer class="siteFooter">
-    <!-- Same progress glyph as the header, at footer scale. -->
-    <svg class="footerMark" viewBox="0 0 147 69" aria-hidden="true">
-      <rect x="0" y="0"  width="147" height="15" rx="7.5" fill="currentColor" />
-      <rect x="0" y="27" width="100" height="15" rx="7.5" fill="currentColor" />
-      <rect x="0" y="54" width="60"  height="15" rx="7.5" fill="currentColor" />
+    <!-- Same tally gate as the header, at footer scale. -->
+    <svg class="footerMark" viewBox="0 0 64 64" aria-hidden="true">
+      <g fill="currentColor">
+        <rect x="12" y="12" width="4" height="24"/><rect x="12" y="44" width="4" height="8"/>
+        <rect x="24" y="12" width="4" height="20"/><rect x="24" y="40" width="4" height="12"/>
+        <rect x="36" y="12" width="4" height="12"/><rect x="36" y="32" width="4" height="20"/>
+        <rect x="48" y="12" width="4" height="8"/><rect x="48" y="28" width="4" height="24"/>
+      </g>
+      <line x1="10" y1="42" x2="54" y2="22" stroke="currentColor" stroke-width="6"/>
     </svg>
     <span class="footerLabel">Internal tool</span>
   </footer>

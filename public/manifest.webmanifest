@@ -1,7 +1,7 @@
 {
-  "name": "Project Tracker",
-  "short_name": "Tracker",
-  "description": "Self-hosted multi-project task tracker.",
+  "name": "SORTIE",
+  "short_name": "SORTIE",
+  "description": "SORTIE — self-hosted multi-project task tracker. One sortie, one mission, one task.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

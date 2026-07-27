@@ -828,7 +828,7 @@ describe('PWA surface', () => {
 
   test('the manifest has what an install prompt requires', async () => {
     const m = (await s.req('GET', '/manifest.webmanifest')).body;
-    assert.equal(m.name, 'Project Tracker');
+    assert.equal(m.name, 'SORTIE');
     assert.ok(m.short_name.length <= 12, 'short_name must survive a home screen label');
     assert.equal(m.start_url, '/');
     assert.equal(m.scope, '/');
