@@ -1008,7 +1008,7 @@ function slugFromPath(pathname) {
 }
 
 function navigate(path, replace) {
-  if (location.pathname === path && !replace) return;
+  if (location.pathname + location.search === path && !replace) return;
   history[replace ? 'replaceState' : 'pushState']({}, '', path);
   route();
 }
@@ -1044,6 +1044,27 @@ async function route() {
   showView('project');
   renderProjectSwitcher();
   await refresh();
+  openFromQuery();
+}
+
+// A deep link carries ?task=T22 or ?risk=R6. Open it once the project's state
+// is loaded, then drop the parameter so closing the dialog does not leave the
+// URL claiming something is open.
+function openFromQuery() {
+  const q = new URLSearchParams(location.search);
+  const taskId = q.get('task');
+  const riskId = q.get('risk');
+  if (!taskId && !riskId) return;
+  history.replaceState({}, '', location.pathname);
+
+  if (taskId) {
+    const t = STATE.tasks.find((x) => x.id === taskId);
+    if (t) return openTaskDialog(t);
+    return alert('Task ' + taskId + ' is no longer in this project.');
+  }
+  const r = STATE.risks.find((x) => x.id === riskId);
+  if (r) return openRiskDialog(r);
+  alert('Risk ' + riskId + ' is no longer in this project.');
 }
 
 function wireRouter() {
@@ -1103,9 +1124,13 @@ function statTile(label, value, tone) {
     el('div', { class: 'statLabel' }, label));
 }
 
-function taskLine(item, today) {
+function taskLine(item, today, kind) {
   const late = item.due && item.due < today;
-  return el('a', { class: 'attnRow', href: '/p/' + item.slug, 'data-route': '1' },
+  // Deep-link to the item itself. Linking only to the project meant clicking a
+  // specific risk dumped you on the project page with no indication which one
+  // you had asked for.
+  const href = '/p/' + item.slug + '?' + (kind === 'risk' ? 'risk=' : 'task=') + encodeURIComponent(item.id);
+  return el('a', { class: 'attnRow', href, 'data-route': '1', title: 'Open ' + item.id + ' in ' + item.project },
     el('span', { class: 'attnDot', style: 'background:' + (item.color || 'var(--accent)') }),
     el('span', { class: 'attnId' }, item.id),
     el('span', { class: 'attnTitle' }, item.title || item.risk || ''),
@@ -1115,7 +1140,7 @@ function taskLine(item, today) {
   );
 }
 
-function attentionBlock(title, payload, today, emptyCopy) {
+function attentionBlock(title, payload, today, emptyCopy, kind) {
   const box = el('div', { class: 'attnBlock' });
   const head = el('div', { class: 'attnHead' },
     el('span', { class: 'eyebrow' }, title),
@@ -1125,7 +1150,7 @@ function attentionBlock(title, payload, today, emptyCopy) {
     box.append(el('p', { class: 'attnEmpty' }, emptyCopy));
     return box;
   }
-  payload.items.forEach((it) => box.append(taskLine(it, today)));
+  payload.items.forEach((it) => box.append(taskLine(it, today, kind)));
   if (payload.total > payload.items.length) {
     box.append(el('p', { class: 'attnMore' }, 'and ' + (payload.total - payload.items.length) + ' more'));
   }
@@ -1170,7 +1195,7 @@ function renderRunway(ov) {
     inWindow.filter((t) => t.due === d).forEach((t) => {
       marks.append(el('a', {
         class: 'runwayMark pri-' + (t.priority || 'medium'),
-        href: '/p/' + t.slug,
+        href: '/p/' + t.slug + '?task=' + encodeURIComponent(t.id),
         'data-route': '1',
         title: t.id + ' · ' + t.title + ' · ' + t.project + ' · due ' + d,
       }));
@@ -1254,10 +1279,10 @@ async function renderHome(notice) {
   const attn = $('#homeAttention');
   attn.innerHTML = '';
   const cols = el('div', { class: 'attnGrid' });
-  cols.append(attentionBlock('Overdue', ov.attention.overdue, ov.today, 'Nothing is late.'));
-  cols.append(attentionBlock('Due in ' + RUNWAY_DAYS + ' days', ov.attention.dueSoon, ov.today, 'Nothing due soon.'));
-  cols.append(attentionBlock('Blocked', ov.attention.blocked, ov.today, 'Nothing is blocked.'));
-  cols.append(attentionBlock('Open risks', ov.attention.risks, ov.today, 'No open risks.'));
+  cols.append(attentionBlock('Overdue', ov.attention.overdue, ov.today, 'Nothing is late.', 'task'));
+  cols.append(attentionBlock('Due in ' + RUNWAY_DAYS + ' days', ov.attention.dueSoon, ov.today, 'Nothing due soon.', 'task'));
+  cols.append(attentionBlock('Blocked', ov.attention.blocked, ov.today, 'Nothing is blocked.', 'task'));
+  cols.append(attentionBlock('Open risks', ov.attention.risks, ov.today, 'No open risks.', 'risk'));
   attn.append(cols);
 
   const grid = $('#homeProjectGrid');
