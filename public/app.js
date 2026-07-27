@@ -1349,6 +1349,37 @@ async function renderHome(notice) {
 // distinct tags across 67 tasks with 18 used exactly once.
 // ---------------------------------------------------------------------------
 
+
+// A tag's namespace is the part before the first colon. Rendering the prefix
+// recessed means "si:sosi" parses as category + name at a glance, without
+// needing a separate column or a legend.
+function tagParts(name) {
+  const i = String(name).indexOf(':');
+  if (i <= 0) return { ns: null, label: String(name) };
+  return { ns: String(name).slice(0, i), label: String(name).slice(i + 1) };
+}
+
+function tagChipContent(name) {
+  const { ns, label } = tagParts(name);
+  if (!ns) return [document.createTextNode(name)];
+  return [el('span', { class: 'chipNs' }, ns + ':'), document.createTextNode(label)];
+}
+
+/** Group tags by namespace; un-namespaced ones come last under a null key. */
+function groupByNamespace(tags) {
+  const groups = new Map();
+  tags.forEach((t) => {
+    const ns = tagParts(t.name).ns;
+    if (!groups.has(ns)) groups.set(ns, []);
+    groups.get(ns).push(t);
+  });
+  return [...groups.entries()].sort((a, b) => {
+    if (a[0] === null) return 1;          // plain tags last
+    if (b[0] === null) return -1;
+    return a[0].localeCompare(b[0]);
+  });
+}
+
 const MAX_TAGS = 4;
 
 async function loadVocabulary() {
@@ -1446,23 +1477,33 @@ function renderTagPicker() {
     shown = [...selected, ...rest].filter((t) => !seen.has(t.name) && seen.add(t.name));
   }
 
-  shown.forEach((t) => {
-    const on = chosenKeys.has(t.name.toLowerCase());
-    const full = !on && editingTags.length >= MAX_TAGS;
-    const chip = el('button', {
-      type: 'button',
-      class: 'tagChip' + (on ? ' isOn' : '') + (t.scope === 'global' ? ' isGlobal' : '') + (full ? ' isFull' : ''),
-      title: (t.description ? t.description + ' — ' : '') +
-        (t.scope === 'global' ? 'available to all projects' : 'this project only') +
-        ' · used by ' + t.uses + ' task' + (t.uses === 1 ? '' : 's'),
-    }, t.name);
-    if (full) chip.disabled = true;
-    chip.onclick = () => {
-      if (on) editingTags = editingTags.filter((x) => x.toLowerCase() !== t.name.toLowerCase());
-      else if (editingTags.length < MAX_TAGS) editingTags.push(t.name);
-      renderTagPicker();
-    };
-    wrap.append(chip);
+  groupByNamespace(shown).forEach(([ns, items]) => {
+    // Always emit the label cell, even when empty, so wrapped chips stay in
+    // their column instead of sliding under the label.
+    const group = el('div', { class: 'tagGroup' });
+    group.append(el('span', { class: 'tagGroupLabel' }, ns || '·'));
+    const chips = el('div', { class: 'tagGroupChips' });
+    items.forEach((t) => {
+      const on = chosenKeys.has(t.name.toLowerCase());
+      const full = !on && editingTags.length >= MAX_TAGS;
+      const chip = el('button', {
+        type: 'button',
+        class: 'tagChip' + (on ? ' isOn' : '') + (t.scope === 'global' ? ' isGlobal' : '') + (full ? ' isFull' : ''),
+        title: (t.description ? t.description + ' — ' : '') +
+          (t.scope === 'global' ? 'available to all projects' : 'this project only') +
+          ' · used by ' + t.uses + ' task' + (t.uses === 1 ? '' : 's'),
+      });
+      tagChipContent(t.name).forEach((n) => chip.append(n));
+      if (full) chip.disabled = true;
+      chip.onclick = () => {
+        if (on) editingTags = editingTags.filter((x) => x.toLowerCase() !== t.name.toLowerCase());
+        else if (editingTags.length < MAX_TAGS) editingTags.push(t.name);
+        renderTagPicker();
+      };
+      chips.append(chip);
+    });
+    group.append(chips);
+    wrap.append(group);
   });
 
   if (q && !shown.length) wrap.append(el('span', { class: 'muted' }, 'No tag matches “' + tagFilterText.trim() + '”.'));
@@ -1602,11 +1643,27 @@ function tagRow(t, scope) {
     }
   }, true]);
 
+  const chip = el('span', { class: 'tagChip isOn adminChip' });
+  tagChipContent(t.name).forEach((n) => chip.append(n));
   return el('tr', {},
-    el('td', {}, el('span', { class: 'tagChip isOn adminChip' }, t.name)),
+    el('td', {}, chip),
     el('td', { class: 'muted' }, t.description || ''),
     el('td', { class: 'right adminNum' }, String(t.uses)),
     adminActions(actions));
+}
+
+// A category header row per namespace, so a long vocabulary is scannable by
+// the dimension the colon already encodes.
+function appendGrouped(tbody, tags, scope) {
+  groupByNamespace(tags).forEach(([ns, items]) => {
+    const total = items.reduce((n, t) => n + t.uses, 0);
+    tbody.append(el('tr', { class: 'adminGroup' },
+      el('td', { colspan: '3' },
+        el('span', { class: 'adminGroupName' }, ns ? ns + ':' : 'uncategorised'),
+        el('span', { class: 'adminGroupMeta' }, items.length + ' tag' + (items.length === 1 ? '' : 's'))),
+      el('td', { class: 'right adminGroupMeta' }, total + ' use' + (total === 1 ? '' : 's'))));
+    items.forEach((t) => tbody.append(tagRow(t, scope)));
+  });
 }
 
 async function renderAdmin() {
@@ -1626,7 +1683,7 @@ async function renderAdmin() {
   const gt = $('#adminGlobalTags');
   gt.innerHTML = '';
   if (!globals.tags.length) gt.append(el('tr', {}, el('td', { colspan: '4', class: 'muted' }, 'No universal tags.')));
-  globals.tags.forEach((t) => gt.append(tagRow(t, 'global')));
+  appendGrouped(gt, globals.tags, 'global');
 
   // Project tags — only this project's own, since the globals are listed above.
   const pt = $('#adminProjectTags');
@@ -1635,7 +1692,7 @@ async function renderAdmin() {
     const vocab = await api('GET', 'projects/' + adminSlug + '/tags');
     const own = vocab.tags.filter((t) => t.scope === 'project');
     if (!own.length) pt.append(el('tr', {}, el('td', { colspan: '4', class: 'muted' }, 'No tags scoped to this project.')));
-    own.forEach((t) => pt.append(tagRow(t, 'project')));
+    appendGrouped(pt, own, 'project');
   }
 
   // Assignees

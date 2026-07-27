@@ -285,6 +285,11 @@ Tag names may contain colons, so a vocabulary can be **namespaced** —
 | `*:*` | every namespaced tag |
 | `isv` | exactly `isv` — a bare prefix is **not** a partial match |
 
+Each tag in a list response carries its `namespace` (the part before the first
+colon, or `null`), and the project endpoint returns the set of `namespaces` in
+use. That is derived server-side so the convention has one definition — an agent
+reading the API groups the same way the UI draws.
+
 **The vocabulary is data, not app design.** It lives in `data/tags.json` (global)
 and in each project document (project-scoped). A fresh deployment gets a small
 **starter set** of workflow tags — `built`, `blocked-external`, `decision`,

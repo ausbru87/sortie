@@ -1016,3 +1016,37 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
   .adminActions { white-space: normal; }
   .adminActions button { margin-left: 0; margin-right: 10px; }
 }
+
+/* --- tag namespaces --------------------------------------------------
+   The colon already encodes a category; these make it readable without
+   adding a column or a legend. */
+.chipNs { opacity: 0.55; font-weight: 400; }
+.tagChip.isOn .chipNs { opacity: 0.7; }
+
+/* Picker: one row per namespace. A grid, not a wrapping flex row -- with flex
+   the second line of chips slid back under the label and the grouping stopped
+   reading. */
+.tagGroup { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 8px; align-items: start; width: 100%; }
+.tagGroupChips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tagGroupLabel {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--muted); padding-top: 6px; text-align: right;
+}
+.tagPicker { flex-direction: column; align-items: stretch; gap: 8px; max-height: 168px; }
+
+/* Admin: a divider row introducing each category. */
+tr.adminGroup td {
+  padding-top: 16px; padding-bottom: 4px;
+  border-bottom: 1px solid var(--line-strong);
+}
+tr.adminGroup:first-child td { padding-top: 4px; }
+.adminGroupName {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--accent-soft); margin-right: 10px;
+}
+.adminGroupMeta {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 10px; color: var(--muted);
+}

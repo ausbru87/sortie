@@ -653,6 +653,19 @@ function projectFile(slug) {
 const tagKey = (name) => String(name).trim().toLowerCase();
 
 /**
+ * The namespace of a tag: the part before the first colon, or null.
+ * "si:sosi" -> "si". Derived here rather than left to each client so the
+ * convention has one definition -- an agent reading the API sees the same
+ * grouping the UI draws.
+ */
+function tagNamespace(name) {
+  const i = String(name).indexOf(':');
+  if (i <= 0) return null;
+  const ns = String(name).slice(0, i).trim();
+  return ns || null;
+}
+
+/**
  * Match a tag against a filter that may be exact, "ns:*" for one namespace, or
  * "*:*" for any namespaced tag. Only "*" after the colon is special; nothing
  * else is a wildcard, so ordinary tags keep matching exactly.
@@ -1520,7 +1533,7 @@ async function listGlobalTags(req, res) {
   const slugs = loadRegistry().map((p) => p.slug);
   const uses = tagUsage(slugs);
   const tags = loadGlobalTags()
-    .map((t) => ({ ...t, scope: 'global', uses: uses.get(tagKey(t.name)) || 0 }))
+    .map((t) => ({ ...t, scope: 'global', namespace: tagNamespace(t.name), uses: uses.get(tagKey(t.name)) || 0 }))
     .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
   sendJson(res, 200, { tags, total: tags.length });
 }
@@ -1875,7 +1888,7 @@ async function listTags(req, res, { slug }) {
   const data = loadProject(slug);
   const uses = tagUsage([slug]);
   const tags = Array.from(vocabularyFor(data).values())
-    .map((t) => ({ ...t, uses: uses.get(tagKey(t.name)) || 0 }))
+    .map((t) => ({ ...t, namespace: tagNamespace(t.name), uses: uses.get(tagKey(t.name)) || 0 }))
     .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
   sendJson(res, 200, {
     tags,
@@ -1884,6 +1897,7 @@ async function listTags(req, res, { slug }) {
     // looking for.
     unused: tags.filter((t) => t.uses === 0).map((t) => t.name),
     singletons: tags.filter((t) => t.uses === 1).map((t) => t.name),
+    namespaces: Array.from(new Set(tags.map((t) => t.namespace).filter(Boolean))).sort(),
   });
 }
 

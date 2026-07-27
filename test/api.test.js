@@ -1071,6 +1071,17 @@ describe('namespaced tag filtering', () => {
     assert.equal(await count('var:*'), 1);
   });
 
+  test('the API reports each tag\'s namespace and the set in use', async () => {
+    // Derived server-side so the convention has one definition -- an agent
+    // reading the API groups the same way the UI draws.
+    const r = await s.api('GET', '/projects/seed/tags');
+    const byName = Object.fromEntries(r.body.tags.map((t) => [t.name, t]));
+    assert.equal(byName['si:sosi'].namespace, 'si');
+    assert.equal(byName['isv:poolside'].namespace, 'isv');
+    assert.equal(byName['plain'].namespace, null, 'an un-namespaced tag has none');
+    assert.deepEqual(r.body.namespaces.sort(), ['isv', 'si', 'var']);
+  });
+
   test('*:* matches every namespaced tag but not plain ones', async () => {
     assert.equal(await count('*:*'), 4, 'si + 2 isv + var, not the plain-only task');
   });
