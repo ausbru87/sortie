@@ -273,7 +273,7 @@ dialog {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 0;
-  width: min(640px, 94vw);
+  width: min(980px, 94vw);
   max-height: 88vh;
   overflow-y: auto;
 }
@@ -877,3 +877,50 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
   color: var(--ink); border-radius: var(--r-control); padding: 7px 9px; font-size: 12px; font-family: inherit; }
 .dlgMove button { padding: 7px 12px; font-size: 12px; }
 @media (max-width: 760px) { .dlgMove { flex: 1 1 100%; margin-right: 0; order: -1; } .dlgMove select { flex: 1; max-width: none; } }
+
+/* --- task dialog: two columns ---------------------------------------
+   Ten metadata controls used to sit above the description and subtasks,
+   pushing the parts you actually work in below the fold. Work on the
+   left, metadata on the right. */
+.dlg-body.dlg-split {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 320px);
+  gap: 20px;
+  align-items: start;
+}
+.dlgMain, .dlgSide { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.dlgSide {
+  padding-left: 20px;
+  border-left: 1px solid var(--line);
+}
+.dlgSide .field.row2 { gap: 10px; }
+#taskDesc { min-height: 180px; resize: vertical; }
+
+@media (max-width: 860px) {
+  /* One column: metadata follows the work rather than sitting beside it. */
+  .dlg-body.dlg-split { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .dlgSide { padding-left: 0; border-left: none; border-top: 1px solid var(--line); padding-top: 14px; }
+  #taskDesc { min-height: 120px; }
+}
+
+/* --- tag picker: filter and cap -------------------------------------
+   42 tags made the picker the tallest thing in the dialog. Show the
+   most-used plus whatever is selected, and let typing find the rest. */
+.tagFilter {
+  width: 100%;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: var(--r-control);
+  padding: 6px 9px;
+  font-size: 12px;
+  font-family: inherit;
+  margin-bottom: 6px;
+}
+.tagPicker { max-height: 132px; }
+.tagMoreBtn { align-self: start; margin-top: 6px; font-size: 11px; font-family: "JetBrains Mono", monospace; }
+.tagPickerFoot select { font-size: 12px; }
+
+/* Move/copy is a different kind of action from Save -- quieter, so it is not
+   mis-clicked at the same weight as the confirming button. */
+.dlgMove button { background: none; border: 1px solid transparent; color: var(--muted); }
+.dlgMove button:hover { color: var(--ink); border-color: var(--line); }

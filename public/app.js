@@ -8,6 +8,9 @@ let CURRENT_SLUG = localStorage.getItem('tracker.project') || null;
 let currentView = localStorage.getItem('tracker.view') === 'board' ? 'board' : 'list';
 const expandedSubtasks = new Set();
 let editingTags = [];      // tags selected in the open task dialog
+let tagFilterText = '';
+let tagShowAll = false;
+const TAG_VISIBLE_CAP = 10;
 let VOCAB = { tags: [] };  // tag vocabulary available to the current project
 
 const $ = (sel) => document.querySelector(sel);
@@ -689,6 +692,9 @@ function openTaskDialog(task) {
     $('#cancelledReason').value = '';
   }
   editingTags = task && Array.isArray(task.tags) ? task.tags.slice() : [];
+  tagFilterText = '';
+  tagShowAll = false;
+  if ($('#tagFilter')) $('#tagFilter').value = '';
   renderMoveTargets();
   renderTagPicker();
   setDescTab('write');
@@ -797,6 +803,9 @@ function wire() {
 
   $('#taskMoveBtn').addEventListener('click', () => transferTask('move'));
   $('#taskCopyBtn').addEventListener('click', () => transferTask('copy'));
+
+  $('#tagFilter').addEventListener('input', (e) => { tagFilterText = e.target.value; renderTagPicker(); });
+  $('#tagShowAll').addEventListener('click', () => { tagShowAll = !tagShowAll; renderTagPicker(); });
 
   $('#newTagAdd').addEventListener('click', addTagFromPicker);
   $('#newTagName').addEventListener('keydown', (e) => {
@@ -1221,17 +1230,31 @@ function renderTagPicker() {
     count.classList.toggle('atLimit', editingTags.length >= MAX_TAGS);
   }
 
-  const chosen = new Set(editingTags.map((t) => t.toLowerCase()));
-  const available = VOCAB.tags || [];
-  if (!available.length) {
+  const chosenKeys = new Set(editingTags.map((t) => t.toLowerCase()));
+  const all = VOCAB.tags || [];
+  if (!all.length) {
     wrap.append(el('span', { class: 'muted' }, 'No tags defined yet. Add one below.'));
+    $('#tagShowAll').classList.add('hidden');
     return;
   }
 
-  available.forEach((t) => {
-    const on = chosen.has(t.name.toLowerCase());
-    // At the limit, everything not already chosen is disabled rather than
-    // hidden, so it is obvious why you cannot add a fifth.
+  const q = tagFilterText.trim().toLowerCase();
+  const matches = q ? all.filter((t) => t.name.toLowerCase().includes(q)) : all;
+
+  // Always show what is selected, whatever the cap or filter -- hiding a
+  // selected tag would make the n/4 counter look wrong.
+  let shown;
+  if (q || tagShowAll) {
+    shown = matches;
+  } else {
+    const selected = all.filter((t) => chosenKeys.has(t.name.toLowerCase()));
+    const rest = matches.filter((t) => !chosenKeys.has(t.name.toLowerCase())).slice(0, TAG_VISIBLE_CAP);
+    const seen = new Set();
+    shown = [...selected, ...rest].filter((t) => !seen.has(t.name) && seen.add(t.name));
+  }
+
+  shown.forEach((t) => {
+    const on = chosenKeys.has(t.name.toLowerCase());
     const full = !on && editingTags.length >= MAX_TAGS;
     const chip = el('button', {
       type: 'button',
@@ -1248,6 +1271,22 @@ function renderTagPicker() {
     };
     wrap.append(chip);
   });
+
+  if (q && !shown.length) wrap.append(el('span', { class: 'muted' }, 'No tag matches “' + tagFilterText.trim() + '”.'));
+
+  const more = $('#tagShowAll');
+  const hidden = all.length - shown.length;
+  if (q) {
+    more.classList.add('hidden');
+  } else if (tagShowAll) {
+    more.classList.remove('hidden');
+    more.textContent = 'Show fewer';
+  } else if (hidden > 0) {
+    more.classList.remove('hidden');
+    more.textContent = 'Show all ' + all.length + ' tags (' + hidden + ' more)';
+  } else {
+    more.classList.add('hidden');
+  }
 }
 
 async function addTagFromPicker() {

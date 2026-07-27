@@ -191,61 +191,72 @@
   <dialog id="taskDlg">
     <form method="dialog" id="taskForm">
       <div class="dlg-head" id="taskDlgTitle">Add task</div>
-      <div class="dlg-body">
-        <div class="field"><label>Title</label><input name="title" required /></div>
-        <div class="field row2">
-          <div class="field"><label>Workstream</label><select name="workstream" id="taskWs"></select></div>
-          <div class="field"><label>Milestone</label><select name="milestone" id="taskMs"></select></div>
-        </div>
-        <div class="field row3">
-          <div class="field"><label>Owner</label><input name="owner" /></div>
-          <div class="field"><label>Due</label><input name="due" placeholder="e.g. W-6 or 2026-01-15" /></div>
-          <div class="field"><label>Priority</label>
-            <select name="priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select>
+      <!-- Two columns on a wide screen: the work you actually do (title,
+           description, subtasks) on the left, metadata on the right, so the
+           description and subtasks are not pushed below the fold by ten
+           metadata controls. Collapses to one column on a phone. -->
+      <div class="dlg-body dlg-split">
+        <div class="dlgMain">
+          <div class="field"><label>Title</label><input name="title" required /></div>
+
+          <div class="field">
+            <div class="descHead">
+              <label>Description <span class="hint">(Markdown)</span></label>
+              <div class="descTabs">
+                <button type="button" class="tabBtn active" data-tab="write" id="descWriteTab">Write</button>
+                <button type="button" class="tabBtn" data-tab="preview" id="descPreviewTab">Preview</button>
+              </div>
+            </div>
+            <textarea name="notes" id="taskDesc" rows="8" placeholder="Details, links, acceptance criteria... supports **markdown**"></textarea>
+            <div id="descPreview" class="mdPreview hidden"></div>
           </div>
-        </div>
-        <div class="field"><label>Status</label>
-          <select name="status" id="taskStatus"><option value="todo" selected>To do</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="done">Done</option><option value="cancelled">Cancelled</option></select>
-        </div>
 
-        <div class="field">
-          <label>Tags <span class="hint" id="taskTagCount"></span></label>
-          <div id="taskTagPicker" class="tagPicker"></div>
-          <div class="tagPickerFoot">
-            <input type="text" id="newTagName" placeholder="New tag name" maxlength="40" />
-            <select id="newTagScope" title="Where the new tag lives">
-              <option value="project">this project</option>
-              <option value="global">all projects</option>
-            </select>
-            <button type="button" class="ghost" id="newTagAdd">Add tag</button>
-          </div>
-        </div>
-
-        <div class="field hidden" id="cancelledReasonField">
-          <label>Cancellation reason <span class="hint">(required)</span></label>
-          <textarea name="cancelledReason" id="cancelledReason" rows="2" placeholder="Why is this task being cancelled?"></textarea>
-        </div>
-
-        <div class="field">
-          <div class="descHead">
-            <label>Description <span class="hint">(Markdown)</span></label>
-            <div class="descTabs">
-              <button type="button" class="tabBtn active" data-tab="write" id="descWriteTab">Write</button>
-              <button type="button" class="tabBtn" data-tab="preview" id="descPreviewTab">Preview</button>
+          <div class="field">
+            <label>Subtasks <span class="hint" id="subtaskCount"></span></label>
+            <div id="subtaskList" class="subtaskList"></div>
+            <div class="subtaskAdd">
+              <input type="text" id="subtaskInput" placeholder="Add a subtask and press Enter" />
+              <button type="button" class="ghost" id="subtaskAddBtn">Add</button>
             </div>
           </div>
-          <textarea name="notes" id="taskDesc" rows="6" placeholder="Details, links, acceptance criteria... supports **markdown**"></textarea>
-          <div id="descPreview" class="mdPreview hidden"></div>
         </div>
 
-        <div class="field">
-          <label>Subtasks <span class="hint" id="subtaskCount"></span></label>
-          <div id="subtaskList" class="subtaskList"></div>
-          <div class="subtaskAdd">
-            <input type="text" id="subtaskInput" placeholder="Add a subtask and press Enter" />
-            <button type="button" class="ghost" id="subtaskAddBtn">Add</button>
+        <aside class="dlgSide">
+          <div class="field"><label>Workstream</label><select name="workstream" id="taskWs"></select></div>
+          <div class="field"><label>Milestone</label><select name="milestone" id="taskMs"></select></div>
+          <div class="field row2">
+            <div class="field"><label>Owner</label><input name="owner" /></div>
+            <div class="field"><label>Due</label><input name="due" placeholder="2026-01-15" /></div>
           </div>
-        </div>
+          <div class="field row2">
+            <div class="field"><label>Priority</label>
+              <select name="priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select>
+            </div>
+            <div class="field"><label>Status</label>
+              <select name="status" id="taskStatus"><option value="todo" selected>To do</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="done">Done</option><option value="cancelled">Cancelled</option></select>
+            </div>
+          </div>
+
+          <div class="field hidden" id="cancelledReasonField">
+            <label>Cancellation reason <span class="hint">(required)</span></label>
+            <textarea name="cancelledReason" id="cancelledReason" rows="2" placeholder="Why is this task being cancelled?"></textarea>
+          </div>
+
+          <div class="field">
+            <label>Tags <span class="hint" id="taskTagCount"></span></label>
+            <input type="search" id="tagFilter" class="tagFilter" placeholder="Filter tags…" />
+            <div id="taskTagPicker" class="tagPicker"></div>
+            <button type="button" class="linkish tagMoreBtn hidden" id="tagShowAll"></button>
+            <div class="tagPickerFoot">
+              <input type="text" id="newTagName" placeholder="New tag name" maxlength="40" />
+              <select id="newTagScope" title="Where the new tag lives">
+                <option value="project">this project</option>
+                <option value="global">all projects</option>
+              </select>
+              <button type="button" class="ghost" id="newTagAdd">Add</button>
+            </div>
+          </div>
+        </aside>
       </div>
       <div class="dlg-foot">
         <div class="dlgMove" id="taskMoveWrap">
