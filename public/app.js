@@ -422,6 +422,14 @@ function renderTasks() {
 }
 
 function renderBoard() {
+  // Five empty columns is not an empty state. The list view already says this;
+  // the board said nothing.
+  if (!filteredTasks().length) {
+    const bv = $('#boardView');
+    bv.innerHTML = '';
+    bv.append(el('div', { class: 'boardEmpty muted' }, 'No tasks match the current filters.'));
+    return;
+  }
   const board = $('#boardView');
   board.innerHTML = '';
   const rows = filteredTasks();
@@ -525,12 +533,15 @@ function renderMilestones() {
   const tb = $('#msRows');
   tb.innerHTML = '';
   STATE.milestones.forEach((m) => {
-    tb.append(el('tr', {},
+    const row = el('tr', { class: 'clickableRow', tabindex: '0', title: 'Open ' + m.id },
       el('td', {}, m.id),
       el('td', {}, el('div', {}, m.name), el('div', { class: 'ws-owner' }, m.exit)),
       el('td', {}, m.target || ''),
       el('td', { class: 'right' }, countDone((t) => t.milestone === m.id))
-    ));
+    );
+    row.onclick = () => openMilestoneDialog(m);
+    row.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openMilestoneDialog(m); } };
+    tb.append(row);
   });
 }
 
@@ -760,6 +771,40 @@ function openWorkstreamDialog(w) {
   dlg.showModal();
 }
 
+let editingMsId = null;
+
+function openMilestoneDialog(m) {
+  const dlg = $('#msDlg');
+  const f = $('#msForm');
+  editingMsId = m.id;
+  $('#msDlgTitle').textContent = 'Milestone ' + m.id;
+  f.reset();
+  f.name.value = m.name || '';
+  f.target.value = m.target || '';
+  f.exit.value = m.exit || '';
+
+  const mine = STATE.tasks.filter((t) => t.milestone === m.id);
+  const done = mine.filter((t) => t.status === 'done').length;
+  const blocked = mine.filter((t) => t.status === 'blocked').length;
+  const stats = $('#msStats');
+  stats.innerHTML = '';
+  stats.append(
+    el('span', { class: 'dlgStat' }, mine.length + ' task' + (mine.length === 1 ? '' : 's')),
+    el('span', { class: 'dlgStat' }, done + ' done'),
+    blocked ? el('span', { class: 'dlgStat tone-blocked' }, blocked + ' blocked') : ''
+  );
+  $('#msGoTasks').disabled = mine.length === 0;
+  $('#msGoTasks').textContent = mine.length ? 'Go to milestone tasks' : 'No tasks in this milestone';
+  dlg.showModal();
+}
+
+function goToMilestoneTasks(id) {
+  $('#filterMilestone').value = id;
+  renderTasks();
+  renderBoard();
+  $('#tasksSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 // Filter the task list to one workstream and take the user there.
 function goToWorkstreamTasks(id) {
   $('#filterWs').value = id;
@@ -871,6 +916,30 @@ function wire() {
     };
     try {
       await papi('PATCH', 'workstreams/' + editingWsId, payload);
+      refresh();
+    } catch (err) { alert(err.message); }
+  });
+
+  $('#msForm').addEventListener('submit', async (e) => {
+    const f = e.target;
+    try {
+      await papi('PATCH', 'milestones/' + editingMsId, {
+        name: f.name.value.trim(), target: f.target.value.trim(), exit: f.exit.value.trim(),
+      });
+      refresh();
+    } catch (err) { alert(err.message); }
+  });
+  $('#msGoTasks').addEventListener('click', () => {
+    const id = editingMsId;
+    $('#msDlg').close();
+    goToMilestoneTasks(id);
+  });
+  $('#msDelete').addEventListener('click', async () => {
+    const id = editingMsId;
+    if (!confirm('Delete milestone ' + id + '?')) return;
+    try {
+      await papi('DELETE', 'milestones/' + id);
+      $('#msDlg').close();
       refresh();
     } catch (err) { alert(err.message); }
   });

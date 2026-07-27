@@ -310,6 +310,24 @@
     </form>
   </dialog>
 
+  <dialog id="msDlg">
+    <form method="dialog" id="msForm">
+      <div class="dlg-head" id="msDlgTitle">Milestone</div>
+      <div class="dlg-body">
+        <div class="dlgStats" id="msStats"></div>
+        <div class="field"><label>Name</label><input name="name" required /></div>
+        <div class="field"><label>Target <span class="hint">(YYYY-MM-DD)</span></label><input name="target" placeholder="2026-08-01" /></div>
+        <div class="field"><label>Exit criteria</label><textarea name="exit" rows="3"></textarea></div>
+      </div>
+      <div class="dlg-foot">
+        <button type="button" class="linkish dlgDanger" id="msDelete">Delete</button>
+        <button type="button" class="ghost" id="msGoTasks">Go to milestone tasks</button>
+        <button type="button" class="ghost" data-close>Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="projectsDlg">
     <div class="dlg-head">Projects</div>
     <div class="dlg-body">

@@ -924,3 +924,14 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
    mis-clicked at the same weight as the confirming button. */
 .dlgMove button { background: none; border: 1px solid transparent; color: var(--muted); }
 .dlgMove button:hover { color: var(--ink); border-color: var(--line); }
+
+.boardEmpty { grid-column: 1 / -1; padding: 22px 4px; font-size: 13px; }
+
+/* Runway marks are 22x8 -- fine for a mouse, far under any touch minimum.
+   Extend the hit area with a pseudo-element instead of growing the mark, so
+   the 14-day grid keeps its proportions. */
+@media (pointer: coarse) {
+  .runwayMark { height: 12px; position: relative; }
+  .runwayMark::after { content: ''; position: absolute; inset: -9px -3px; }
+  .runwayMarks { gap: 5px; }
+}
