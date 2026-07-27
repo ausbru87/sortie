@@ -2268,11 +2268,13 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Client-routed views. The UI is one document: "/" is the dashboard and
-  // "/p/<slug>" is a project. Only these two shapes fall back to index.html --
+  // Client-routed views. The UI is one document: "/" is the dashboard,
+  // "/admin" is vocabulary administration and "/p/<slug>" is a project. Only
+  // these shapes fall back to index.html --
   // a blanket SPA catch-all would turn every typo and every missing asset into
   // a 200 page, which hides real 404s.
-  if (pathname === '/' || /^\/p\/[a-z0-9-]+\/?$/.test(pathname)) {
+  if (pathname === '/' || pathname === '/admin' || pathname === '/admin/' ||
+      /^\/p\/[a-z0-9-]+\/?$/.test(pathname)) {
     req.url = '/index.html';
     return serveStatic(req, res);
   }

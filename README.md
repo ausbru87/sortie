@@ -31,8 +31,9 @@ node server.js
 PORT=8080 HOST=0.0.0.0 node server.js
 ```
 
-Then open <http://localhost:4173>. `/` is the dashboard; a project lives at
-`/p/<slug>`, and the glyph in the top-left goes back to the dashboard.
+Then open <http://localhost:4173>. `/` is the dashboard, a project lives at
+`/p/<slug>`, and `/admin` manages the tag vocabulary and assignee roster. The
+glyph in the top-left goes back to the dashboard.
 
 That is the entire install. Node's standard library is the only dependency.
 

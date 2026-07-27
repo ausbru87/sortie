@@ -258,6 +258,8 @@ with 18 used exactly once. Creating a tag is now a deliberate act.
 
 `GET /api/v1/projects/{slug}/tags` returns the whole available vocabulary with
 per-tag `uses`, plus `unused` and `singletons` lists so the sprawl is visible.
+The bundled UI exposes all of this at **`/admin`** — both scopes on one page,
+since promote/demote moves a tag between them.
 
 Deleting a tag is refused with `409 still_referenced` while any task carries it —
 so **renaming is the only way to change a tag in use**, and it cascades:

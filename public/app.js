@@ -1019,6 +1019,7 @@ function wire() {
 async function init() {
   wire();
   wireRouter();
+  wireAdmin();
   await loadProjects();
   renderProjectCards();
   renderCloneOptions();
@@ -1052,11 +1053,20 @@ function navigate(path, replace) {
 function showView(name) {
   $('#homeView').classList.toggle('hidden', name !== 'home');
   $('#projectView').classList.toggle('hidden', name !== 'project');
-  // The switcher and per-project controls are meaningless on the dashboard.
+  $('#adminView').classList.toggle('hidden', name !== 'admin');
+  // The switcher and per-project controls are meaningless off a project page.
   $('.projectSwitch').classList.toggle('hidden', name !== 'project');
 }
 
 async function route() {
+  if (location.pathname === '/admin' || location.pathname === '/admin/') {
+    showView('admin');
+    $('#title').textContent = 'SORTIE';
+    if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Administration ';
+    document.title = 'SORTIE — admin';
+    await renderAdmin();
+    return;
+  }
   const slug = slugFromPath(location.pathname);
 
   if (!slug) {
@@ -1532,4 +1542,141 @@ async function transferTask(mode) {
   } catch (err) {
     alert(err.message);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Administration
+//
+// Adding a tag was possible from the task dialog, but deleting, renaming,
+// promoting and demoting were API-only. Both scopes live on one page because
+// promote/demote is a transfer between them.
+// ---------------------------------------------------------------------------
+
+let adminSlug = null;
+
+function adminActions(actions) {
+  const td = el('td', { class: 'right adminActions' });
+  actions.forEach(([label, fn, danger]) => {
+    const b = el('button', { class: 'linkish' + (danger ? ' rowDanger' : '') }, label);
+    b.onclick = fn;
+    td.append(b);
+  });
+  return td;
+}
+
+/** Wrap an admin mutation so the API's refusal text reaches the user. */
+async function adminDo(fn) {
+  try { await fn(); await renderAdmin(); } catch (err) { alert(err.message); }
+}
+
+function tagRow(t, scope) {
+  const path = scope === 'global'
+    ? 'tags/' + encodeURIComponent(t.name)
+    : 'projects/' + adminSlug + '/tags/' + encodeURIComponent(t.name);
+  const call = (method, body) => (scope === 'global' ? api : api)(method, path, body);
+
+  const actions = [
+    ['Rename', () => {
+      const next = prompt('Rename "' + t.name + '" to:\n\nEvery task carrying it is retagged. Renaming onto an existing tag merges the two.', t.name);
+      if (next && next.trim() && next.trim() !== t.name) adminDo(() => call('PATCH', { name: next.trim() }));
+    }],
+    ['Describe', () => {
+      const next = prompt('Description for "' + t.name + '":', t.description || '');
+      if (next !== null) adminDo(() => call('PATCH', { description: next.trim() }));
+    }],
+  ];
+  if (scope === 'project') {
+    actions.push(['Promote', () => {
+      if (confirm('Make "' + t.name + '" available to every project?')) adminDo(() => call('PATCH', { scope: 'global' }));
+    }]);
+  } else {
+    actions.push(['Demote', () => {
+      if (!adminSlug) return alert('Choose a project below first — a demoted tag has to land somewhere.');
+      if (confirm('Move "' + t.name + '" out of the universal list and into "' + adminSlug + '" only?'))
+        adminDo(() => call('PATCH', { scope: 'project', slug: adminSlug }));
+    }]);
+  }
+  actions.push(['Delete', () => {
+    if (confirm('Delete "' + t.name + '"?' + (t.uses ? '\n\nIt is on ' + t.uses + ' task(s), so this will be refused.' : ''))) {
+      adminDo(() => call('DELETE'));
+    }
+  }, true]);
+
+  return el('tr', {},
+    el('td', {}, el('span', { class: 'tagChip isOn adminChip' }, t.name)),
+    el('td', { class: 'muted' }, t.description || ''),
+    el('td', { class: 'right adminNum' }, String(t.uses)),
+    adminActions(actions));
+}
+
+async function renderAdmin() {
+  if (!PROJECTS.length) await loadProjects();
+  if (!adminSlug || !PROJECTS.some((p) => p.slug === adminSlug)) {
+    adminSlug = CURRENT_SLUG || (PROJECTS.find((p) => !p.archived) || PROJECTS[0] || {}).slug || null;
+  }
+
+  const sel = $('#adminProject');
+  sel.innerHTML = '';
+  PROJECTS.forEach((p) => sel.append(el('option', { value: p.slug }, p.name)));
+  sel.value = adminSlug || '';
+
+  // Universal tags
+  const globals = await api('GET', 'tags');
+  $('#adminGlobalCount').textContent = globals.total + ' universal';
+  const gt = $('#adminGlobalTags');
+  gt.innerHTML = '';
+  if (!globals.tags.length) gt.append(el('tr', {}, el('td', { colspan: '4', class: 'muted' }, 'No universal tags.')));
+  globals.tags.forEach((t) => gt.append(tagRow(t, 'global')));
+
+  // Project tags — only this project's own, since the globals are listed above.
+  const pt = $('#adminProjectTags');
+  pt.innerHTML = '';
+  if (adminSlug) {
+    const vocab = await api('GET', 'projects/' + adminSlug + '/tags');
+    const own = vocab.tags.filter((t) => t.scope === 'project');
+    if (!own.length) pt.append(el('tr', {}, el('td', { colspan: '4', class: 'muted' }, 'No tags scoped to this project.')));
+    own.forEach((t) => pt.append(tagRow(t, 'project')));
+  }
+
+  // Assignees
+  const roster = await api('GET', 'people');
+  $('#adminPeopleCount').textContent = roster.total + ' registered';
+  const pl = $('#adminPeople');
+  pl.innerHTML = '';
+  if (!roster.people.length) pl.append(el('tr', {}, el('td', { colspan: '3', class: 'muted' }, 'Nobody registered.')));
+  roster.people.forEach((p) => pl.append(el('tr', {},
+    el('td', {}, p.name),
+    el('td', { class: 'right adminNum' }, String(p.tasks)),
+    adminActions([['Remove', () => {
+      if (confirm('Remove "' + p.name + '" from the roster?' +
+                  (p.tasks ? '\n\nThey hold ' + p.tasks + ' task(s), so this will be refused.' : ''))) {
+        adminDo(() => api('DELETE', 'people/' + encodeURIComponent(p.name)));
+      }
+    }, true]]))));
+}
+
+function wireAdmin() {
+  $('#adminProject').addEventListener('change', (e) => { adminSlug = e.target.value; renderAdmin(); });
+  const add = (inputId, run) => {
+    const go = () => {
+      const v = $(inputId).value.trim();
+      if (!v) return $(inputId).focus();
+      adminDo(async () => { await run(v); $(inputId).value = ''; });
+    };
+    return go;
+  };
+  const gTag = add('#adminNewGlobalTag', (name) => api('POST', 'tags', { name }));
+  const pTag = add('#adminNewProjectTag', (name) => {
+    if (!adminSlug) throw new Error('Choose a project first.');
+    return api('POST', 'projects/' + adminSlug + '/tags', { name });
+  });
+  const person = add('#adminNewPerson', (name) => api('POST', 'people', { name }));
+
+  $('#adminAddGlobalTag').addEventListener('click', gTag);
+  $('#adminAddProjectTag').addEventListener('click', pTag);
+  $('#adminAddPerson').addEventListener('click', person);
+  [['#adminNewGlobalTag', gTag], ['#adminNewProjectTag', pTag], ['#adminNewPerson', person]]
+    .forEach(([id, fn]) => $(id).addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); fn(); }
+    }));
 }

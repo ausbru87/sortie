@@ -73,6 +73,7 @@
           <select id="projectSwitcher" title="Switch project"></select>
           <button type="button" class="ghost" id="manageProjectsBtn">Projects</button>
         </div>
+        <a class="ghost adminLink" href="/admin" id="adminLink" data-route="1" title="Manage tags and assignees">Admin</a>
         <div class="themeToggle" id="themeToggle">
           <button type="button" data-theme-choice="dark" title="Dark mode">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>
@@ -106,6 +107,64 @@
       <section class="section" id="homeProjectsSection">
         <div class="section-head"><h2>Projects</h2></div>
         <div class="projectGrid" id="homeProjectGrid"></div>
+      </section>
+    </div>
+
+
+    <!-- Administration. Both scopes on one page: promote/demote moves a tag
+         between them, so seeing them together beats navigating back and forth. -->
+    <div id="adminView" class="hidden">
+      <div class="homeHead">
+        <div>
+          <p class="eyebrow">Administration</p>
+          <h2 class="homeTitle">Vocabulary</h2>
+          <p class="homeSub muted">Tags and assignees. Anything still in use cannot be deleted &mdash; the count tells you what is safe.</p>
+        </div>
+      </div>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Universal tags</h2>
+          <span class="attnCount" id="adminGlobalCount"></span>
+        </div>
+        <div class="adminAdd">
+          <input type="text" id="adminNewGlobalTag" placeholder="New universal tag" maxlength="40" />
+          <button type="button" class="ghost" id="adminAddGlobalTag">Add universal tag</button>
+        </div>
+        <table>
+          <thead><tr><th>Tag</th><th>Description</th><th class="right">Tasks</th><th class="right">Actions</th></tr></thead>
+          <tbody id="adminGlobalTags"></tbody>
+        </table>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Project tags</h2>
+          <select id="adminProject" title="Which project's vocabulary"></select>
+        </div>
+        <div class="adminAdd">
+          <input type="text" id="adminNewProjectTag" placeholder="New project tag" maxlength="40" />
+          <button type="button" class="ghost" id="adminAddProjectTag">Add project tag</button>
+        </div>
+        <table>
+          <thead><tr><th>Tag</th><th>Description</th><th class="right">Tasks</th><th class="right">Actions</th></tr></thead>
+          <tbody id="adminProjectTags"></tbody>
+        </table>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Assignees</h2>
+          <span class="attnCount" id="adminPeopleCount"></span>
+        </div>
+        <div class="adminAdd">
+          <input type="text" id="adminNewPerson" placeholder="New assignee" maxlength="60" />
+          <button type="button" class="ghost" id="adminAddPerson">Add assignee</button>
+        </div>
+        <table>
+          <thead><tr><th>Name</th><th class="right">Tasks</th><th class="right">Actions</th></tr></thead>
+          <tbody id="adminPeople"></tbody>
+        </table>
       </section>
     </div>
 
