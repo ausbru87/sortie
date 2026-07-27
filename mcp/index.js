@@ -329,13 +329,32 @@ server.registerTool('create_person', {
 
 server.registerTool('delete_person', {
   title: 'Remove an assignee',
-  description: 'Take someone off the roster. Refused while any task is still assigned to them — reassign those first.',
-  inputSchema: { name: z.string() },
+  description: 'Take someone off the roster. Refused while any task is still assigned to them, unless you pass force, which unassigns them first — a co-assignee on the same task survives.',
+  inputSchema: {
+    name: z.string(),
+    force: z.boolean().optional().describe('Unassign them from every task, then remove them.'),
+  },
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
-}, handler(async ({ name }) => {
-  await client.del(`/people/${encodeURIComponent(name)}`);
-  return asText({ deleted: name });
+}, handler(async ({ name, force }) => {
+  const { data } = await client.del(`/people/${encodeURIComponent(name)}` + (force ? '?force=true' : ''));
+  return asText(data || { deleted: name });
 }));
+
+server.registerTool('complete_group', {
+  title: 'Complete a workstream or milestone',
+  description: 'Mark a workstream or milestone complete, optionally closing the tasks still open inside it. Cancelled tasks are left as they are — cancelled is a decision, not an omission. Set status to "active" to reopen. The response reports what was closed and what is still open.',
+  inputSchema: {
+    slug: slugArg,
+    kind: z.enum(['workstreams', 'milestones']),
+    id: z.string().describe('e.g. WS1 or M2.'),
+    close_tasks: z.boolean().optional()
+      .describe('Also move every still-open task in it to done. Default false.'),
+    status: z.enum(['active', 'complete']).optional().describe('Default "complete". Use "active" to reopen.'),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+}, handler(async ({ slug, kind, id, close_tasks, status }) =>
+  asText((await client.post(`/projects/${slug}/${kind}/${id}/complete`,
+    defined({ closeTasks: close_tasks, status }))).data)));
 
 server.registerTool('list_tags', {
   title: 'List available tags',
@@ -538,17 +557,20 @@ for (const [kind, plural, idExample] of [
 
   server.registerTool(`delete_${kind}`, {
     title: `Delete ${kind}`,
-    description: `Delete a ${kind}. Refused with still_referenced if any task still points at it — clear or reassign those tasks first.`,
+    description: `Delete a ${kind}. Refused if any task still points at it, unless you pass force, which clears the reference from those tasks first. The tasks themselves are never deleted.`,
     inputSchema: {
       slug: slugArg,
       [`${kind}_id`]: z.string().describe(`e.g. ${idExample}`),
+      force: z.boolean().optional().describe('Clear the reference from every task pointing at it, then delete.'),
       if_match: ifMatchArg,
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, handler(async (args) => {
     const id = args[`${kind}_id`];
-    await client.del(`/projects/${args.slug}/${plural}/${id}`, { ifMatch: args.if_match });
-    return asText({ deleted: id });
+    const { data } = await client.del(
+      `/projects/${args.slug}/${plural}/${id}` + (args.force ? '?force=true' : ''),
+      { ifMatch: args.if_match });
+    return asText(data || { deleted: id });
   }));
 }
 

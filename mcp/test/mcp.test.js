@@ -126,6 +126,7 @@ describe('mcp server against a live tracker', () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     const expected = [
+      'complete_group',
       'create_milestone', 'create_person', 'create_project', 'create_risk', 'create_tag', 'create_task', 'create_workstream',
       'delete_milestone', 'delete_person', 'delete_project', 'delete_risk', 'delete_tag', 'delete_task', 'delete_workstream',
       'export_project', 'get_overview', 'get_project', 'get_project_state', 'get_task',
@@ -369,6 +370,19 @@ describe('mcp server against a live tracker', () => {
     assert.equal(r.report.clearedWorkstream, 'Platform');
     assert.deepEqual(r.report.droppedTags, ['movable']);
     assert.deepEqual(r.task.tags, []);
+  });
+
+  test('complete_group closes a workstream and its open tasks', async () => {
+    const t = jsonOf(await client.callTool({
+      name: 'create_task', arguments: { slug: 'mcp-seed', title: 'to close', workstream: 'WS1' } }));
+    const r = jsonOf(await client.callTool({
+      name: 'complete_group',
+      arguments: { slug: 'mcp-seed', kind: 'workstreams', id: 'WS1', close_tasks: true } }));
+    assert.equal(r.status, 'complete');
+    assert.ok(r.closed.includes(t.id));
+    assert.deepEqual(r.stillOpen, []);
+    assert.equal(jsonOf(await client.callTool({
+      name: 'get_task', arguments: { slug: 'mcp-seed', task_id: t.id } })).status, 'done');
   });
 
   test('list_tags without a slug returns the global vocabulary', async () => {

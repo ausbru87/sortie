@@ -60,6 +60,8 @@ const STATUSES = ['todo', 'in_progress', 'blocked', 'done', 'cancelled'];
 const PRIORITIES = ['low', 'medium', 'high'];
 const RISK_IMPACTS = ['low', 'medium', 'high'];
 const RISK_STATUSES = ['open', 'mitigating', 'closed'];
+// A workstream or milestone is a container of work; it is done or it is not.
+const GROUP_STATUSES = ['active', 'complete'];
 const DEFAULT_COLOR = '#7511e2';
 // Tags are a closed vocabulary. A task may only use a tag registered either
 // globally (data/tags.json, shared by every project) or in its own project
@@ -438,7 +440,9 @@ function buildRisk(input, existing) {
 
 function buildWorkstream(input, existing) {
   const errs = new FieldErrors();
-  const t = Object.assign({}, existing || { owner: '', purpose: '' });
+  const t = Object.assign({}, existing || { owner: '', purpose: '', status: 'active' });
+  const status = optionalEnum(errs, input, 'status', GROUP_STATUSES);
+  if (status !== undefined) t.status = status;
   if (existing == null && input.name == null) errs.add('name', 'is required');
   const name = optionalString(errs, input, 'name', { max: 300 });
   if (name !== undefined) {
@@ -455,7 +459,9 @@ function buildWorkstream(input, existing) {
 
 function buildMilestone(input, existing) {
   const errs = new FieldErrors();
-  const t = Object.assign({}, existing || { target: '', exit: '' });
+  const t = Object.assign({}, existing || { target: '', exit: '', status: 'active' });
+  const status = optionalEnum(errs, input, 'status', GROUP_STATUSES);
+  if (status !== undefined) t.status = status;
   if (existing == null && input.name == null) errs.add('name', 'is required');
   const name = optionalString(errs, input, 'name', { max: 300 });
   if (name !== undefined) {
@@ -824,6 +830,10 @@ function normalizeProjectData(data) {
   for (const t of d.tasks) {
     if (!Array.isArray(t.tags)) t.tags = [];
     if (!Array.isArray(t.subtasks)) t.subtasks = [];
+  }
+  // Pre-existing workstreams and milestones have no status; they are active.
+  for (const k of ['workstreams', 'milestones']) {
+    for (const g of d[k]) if (!GROUP_STATUSES.includes(g.status)) g.status = 'active';
   }
   if (!Array.isArray(d.tags)) {
     // Pre-registry document: seed the project vocabulary from what its tasks
@@ -1483,25 +1493,33 @@ async function updateItem(req, res, { slug, collection, id }) {
 async function deleteItem(req, res, { slug, collection, id }) {
   requireProject(slug);
   const spec = COLLECTIONS[collection];
-  await withProject(slug, ({ data, save }) => {
+  const force = getQuery(req).get('force') === 'true';
+  let cleared = [];
+  const out = await withProject(slug, ({ data, save }) => {
     checkIfMatch(req, data);
     const idx = data[spec.key].findIndex((x) => x.id === id);
     if (idx === -1) throw notFound('no such ' + spec.label + ': ' + id);
     // Deleting a workstream/milestone would otherwise leave tasks pointing at a
-    // vanished id, which the exports render as a dangling reference.
+    // vanished id, which the exports render as a dangling reference. Refused by
+    // default; force clears the reference from those tasks first. The tasks
+    // themselves are never deleted.
     if (collection === 'workstreams' || collection === 'milestones') {
       const field = collection === 'workstreams' ? 'workstream' : 'milestone';
       const refs = data.tasks.filter((t) => t[field] === id).map((t) => t.id);
-      if (refs.length) {
+      if (refs.length && !force) {
         throw new ApiError(409, 'still_referenced',
-          spec.label + ' ' + id + ' is still referenced by ' + refs.length + ' task(s): ' + refs.join(', '));
+          spec.label + ' ' + id + ' is still referenced by ' + refs.length + ' task(s): ' + refs.join(', ') +
+          '. Re-send with ?force=true to clear it from them and delete it.');
       }
+      for (const t of data.tasks) if (t[field] === id) t[field] = '';
+      cleared = refs;
     }
     data[spec.key].splice(idx, 1);
     save();
+    return { deleted: id, cleared };
   });
-  res.writeHead(204);
-  res.end();
+  if (!force) { res.writeHead(204); return res.end(); }
+  sendJson(res, 200, out);
 }
 
 function validateTagName(errs, name) {
@@ -1899,6 +1917,52 @@ async function updateProjectTag(req, res, { slug, name }) {
   sendJson(res, 200, out);
 }
 
+// POST /api/v1/projects/:slug/(workstreams|milestones)/:id/complete
+//
+// Mark a container of work complete. `closeTasks` also moves its still-open
+// tasks to done -- the common case being "everything here is finished, tidy it
+// up in one action" rather than clicking through each task.
+//
+// Cancelled tasks are left alone: cancelled is a decision, not an omission, and
+// silently flipping it to done would rewrite history.
+async function completeGroup(req, res, { slug, collection, id }) {
+  requireProject(slug);
+  const spec = COLLECTIONS[collection];
+  const body = await readBody(req);
+  const errs = new FieldErrors();
+  const status = optionalEnum(errs, body, 'status', GROUP_STATUSES) || 'complete';
+  if (body.closeTasks != null && typeof body.closeTasks !== 'boolean') {
+    errs.add('closeTasks', 'must be a boolean');
+  }
+  errs.throwIfAny();
+
+  const out = await withProject(slug, ({ data, save }) => {
+    checkIfMatch(req, data);
+    const item = data[spec.key].find((x) => x.id === id);
+    if (!item) throw notFound('no such ' + spec.label + ': ' + id);
+    const field = collection === 'workstreams' ? 'workstream' : 'milestone';
+
+    const mine = data.tasks.filter((t) => t[field] === id);
+    const open = mine.filter((t) => t.status !== 'done' && t.status !== 'cancelled');
+
+    let closed = [];
+    if (body.closeTasks) {
+      for (const t of open) { t.status = 'done'; delete t.cancelledReason; closed.push(t.id); }
+    }
+    item.status = status;
+    save();
+    return {
+      id, status,
+      tasks: mine.length,
+      closed,
+      // What is still open after this. Non-empty means the container was marked
+      // complete with work outstanding, which is allowed but worth surfacing.
+      stillOpen: mine.filter((t) => t.status !== 'done' && t.status !== 'cancelled').map((t) => t.id),
+    };
+  });
+  sendJson(res, 200, out);
+}
+
 // GET /api/v1/projects/:slug/tags
 //
 // The vocabulary available to this project -- global plus project-scoped --
@@ -2168,9 +2232,13 @@ async function createPerson(req, res) {
     { Location: API_BASE + '/people/' + encodeURIComponent(person.name) });
 }
 
-// DELETE /api/v1/people/:name — refused while anyone is still assigned.
+// DELETE /api/v1/people/:name[?force=true]
+//
+// Refused while anyone is still assigned. force unassigns them first --
+// removing just their name from each owner string, so a co-assignee survives.
 async function deletePerson(req, res, { name }) {
-  await withLock('::people', async () => {
+  const force = getQuery(req).get('force') === 'true';
+  const out = await withLock('::people', async () => {
     const list = loadPeople();
     const idx = list.findIndex((x) => personKey(x.name) === personKey(name));
     if (idx === -1) throw notFound('no such person: ' + name);
@@ -2182,16 +2250,34 @@ async function deletePerson(req, res, { name }) {
         if (splitOwner(t.owner).some((x) => personKey(x) === personKey(name))) held.push(p.slug + '/' + t.id);
       }
     }
-    if (held.length) {
+    if (held.length && !force) {
       throw new ApiError(409, 'still_referenced',
         '"' + name + '" is still assigned to ' + held.length + ' task(s): ' +
-        held.slice(0, 10).join(', ') + (held.length > 10 ? ', …' : '') + '. Reassign them first.');
+        held.slice(0, 10).join(', ') + (held.length > 10 ? ', …' : '') +
+        '. Reassign them, or re-send with ?force=true to unassign them and remove the person.');
+    }
+    let unassigned = 0;
+    if (force) {
+      for (const p of loadRegistry()) {
+        let data;
+        try { data = loadProject(p.slug); } catch (e) { continue; }
+        let dirty = false;
+        for (const t of data.tasks) {
+          const rest = splitOwner(t.owner).filter((x) => personKey(x) !== personKey(name));
+          if (rest.length !== splitOwner(t.owner).length) {
+            t.owner = rest.join(OWNER_SEP);   // a co-assignee survives
+            dirty = true; unassigned += 1;
+          }
+        }
+        if (dirty) persistProject(p.slug, data);
+      }
     }
     list.splice(idx, 1);
     savePeople(list);
+    return { removed: name, unassigned };
   });
-  res.writeHead(204);
-  res.end();
+  if (!force) { res.writeHead(204); return res.end(); }
+  sendJson(res, 200, out);
 }
 
 // GET /api/v1/meta — enums and limits, so a client never hardcodes them.
@@ -2205,6 +2291,7 @@ async function getMeta(req, res) {
     taskPriorities: PRIORITIES,
     riskImpacts: RISK_IMPACTS,
     riskStatuses: RISK_STATUSES,
+    groupStatuses: GROUP_STATUSES,
     people: loadPeople().map((p) => p.name),
     limits: { maxBodyBytes: MAX_BODY_BYTES, maxTagsPerTask: MAX_TAGS_PER_TASK },
   });
@@ -2233,6 +2320,8 @@ const ROUTES = [
   { re: new RegExp('^/projects/([^/]+)/(' + COLLECTION_NAMES + ')$'), params: ['slug', 'collection'],
     GET: listItems, POST: createItem },
   { re: /^\/projects\/([^/]+)\/tasks\/([^/]+)\/transfer$/, params: ['slug', 'id'], POST: transferTask },
+  { re: /^\/projects\/([^/]+)\/(workstreams|milestones)\/([^/]+)\/complete$/,
+    params: ['slug', 'collection', 'id'], POST: completeGroup },
   { re: new RegExp('^/projects/([^/]+)/(' + COLLECTION_NAMES + ')/([^/]+)$'), params: ['slug', 'collection', 'id'],
     GET: getItem, PATCH: updateItem, DELETE: deleteItem },
 ];

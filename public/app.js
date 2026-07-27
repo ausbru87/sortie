@@ -780,20 +780,91 @@ function openWorkstreamDialog(w) {
   // Show what is actually in this workstream, so the dialog answers "how is it
   // going" as well as "what is it called".
   const mine = STATE.tasks.filter((t) => t.workstream === w.id);
-  const done = mine.filter((t) => t.status === 'done').length;
-  const blocked = mine.filter((t) => t.status === 'blocked').length;
   const stats = $('#wsStats');
   stats.innerHTML = '';
-  stats.append(
-    el('span', { class: 'dlgStat' }, mine.length + ' task' + (mine.length === 1 ? '' : 's')),
-    el('span', { class: 'dlgStat' }, done + ' done'),
-    blocked ? el('span', { class: 'dlgStat tone-blocked' }, blocked + ' blocked') : ''
-  );
+  groupStatChips(mine).forEach((c) => stats.append(c));
+  const wsDone = w.status === 'complete';
+  $('#wsComplete').textContent = wsDone ? 'Reopen' : 'Mark complete';
+  if (wsDone) stats.append(el('span', { class: 'dlgStat tone-ok' }, 'complete'));
   $('#wsGoTasks').disabled = mine.length === 0;
   $('#wsGoTasks').textContent = mine.length
     ? 'Go to workstream tasks'
     : 'No tasks in this workstream';
   dlg.showModal();
+}
+
+
+// Creating a task used to require the workstream or milestone to already
+// exist, with no way to make one without abandoning the dialog.
+async function createGroupInline(kind) {
+  const label = kind === 'workstreams' ? 'workstream' : 'milestone';
+  const name = prompt('New ' + label + ' name:');
+  if (name === null) return;
+  if (!name.trim()) return;
+  try {
+    const made = await papi('POST', kind, { name: name.trim() });
+    STATE = await papi('GET', 'state');           // refresh so the select repopulates
+    const sel = $(kind === 'workstreams' ? '#taskWs' : '#taskMs');
+    fillSelect(sel, kind === 'workstreams' ? STATE.workstreams : STATE.milestones, '(none)');
+    sel.value = made.id;                          // and select what was just made
+    syncSelectTitle(sel);
+    renderFilters();
+  } catch (err) { alert(err.message); }
+}
+
+// Mark a workstream or milestone complete, optionally closing what is still
+// open inside it.
+async function completeGroup(kind, id, label) {
+  const field = kind === 'workstreams' ? 'workstream' : 'milestone';
+  const mine = STATE.tasks.filter((t) => t[field] === id);
+  const open = mine.filter((t) => t.status !== 'done' && t.status !== 'cancelled');
+
+  let closeTasks = false;
+  if (open.length) {
+    const answer = confirm(
+      'Mark ' + label + ' "' + id + '" complete?\n\n' +
+      open.length + ' task' + (open.length === 1 ? ' is' : 's are') + ' still open.\n\n' +
+      'OK  — also mark ' + (open.length === 1 ? 'it' : 'them') + ' done\n' +
+      'Cancel — complete the ' + label + ' and leave ' + (open.length === 1 ? 'it' : 'them') + ' open');
+    closeTasks = answer;
+  } else if (!confirm('Mark ' + label + ' "' + id + '" complete?\n\nEverything in it is already closed.')) {
+    return;
+  }
+  try {
+    const r = await papi('POST', kind + '/' + id + '/complete', { closeTasks });
+    $(kind === 'workstreams' ? '#wsDlg' : '#msDlg').close();
+    await refresh();
+    alert('Marked complete.' +
+      (r.closed.length ? '\n\nClosed ' + r.closed.length + ' task(s): ' + r.closed.join(', ') : '') +
+      (r.stillOpen.length ? '\n\nStill open: ' + r.stillOpen.join(', ') : ''));
+  } catch (err) { alert(err.message); }
+}
+
+// The one button is Complete or Reopen depending on current status.
+async function toggleGroupComplete(kind, id, label, btnSel, dlgSel) {
+  if ($(btnSel).textContent === 'Reopen') {
+    try {
+      await papi('PATCH', kind + '/' + id, { status: 'active' });
+      $(dlgSel).close();
+      await refresh();
+    } catch (err) { alert(err.message); }
+    return;
+  }
+  await completeGroup(kind, id, label);
+}
+
+// Counts for a workstream/milestone dialog. Cancelled is shown explicitly:
+// completing treats it as closed, so omitting it made the dialog say "7 of 8
+// done" and then "everything is already closed" in the same breath.
+function groupStatChips(tasks) {
+  const n = (st) => tasks.filter((t) => t.status === st).length;
+  const open = tasks.filter((t) => t.status !== 'done' && t.status !== 'cancelled').length;
+  const chips = [el('span', { class: 'dlgStat' }, tasks.length + ' task' + (tasks.length === 1 ? '' : 's')),
+                 el('span', { class: 'dlgStat' }, n('done') + ' done')];
+  if (n('cancelled')) chips.push(el('span', { class: 'dlgStat' }, n('cancelled') + ' cancelled'));
+  if (n('blocked')) chips.push(el('span', { class: 'dlgStat tone-blocked' }, n('blocked') + ' blocked'));
+  chips.push(el('span', { class: 'dlgStat' + (open ? '' : ' tone-ok') }, open + ' open'));
+  return chips;
 }
 
 let editingMsId = null;
@@ -809,15 +880,12 @@ function openMilestoneDialog(m) {
   f.exit.value = m.exit || '';
 
   const mine = STATE.tasks.filter((t) => t.milestone === m.id);
-  const done = mine.filter((t) => t.status === 'done').length;
-  const blocked = mine.filter((t) => t.status === 'blocked').length;
   const stats = $('#msStats');
   stats.innerHTML = '';
-  stats.append(
-    el('span', { class: 'dlgStat' }, mine.length + ' task' + (mine.length === 1 ? '' : 's')),
-    el('span', { class: 'dlgStat' }, done + ' done'),
-    blocked ? el('span', { class: 'dlgStat tone-blocked' }, blocked + ' blocked') : ''
-  );
+  groupStatChips(mine).forEach((c) => stats.append(c));
+  const msDone = m.status === 'complete';
+  $('#msComplete').textContent = msDone ? 'Reopen' : 'Mark complete';
+  if (msDone) stats.append(el('span', { class: 'dlgStat tone-ok' }, 'complete'));
   $('#msGoTasks').disabled = mine.length === 0;
   $('#msGoTasks').textContent = mine.length ? 'Go to milestone tasks' : 'No tasks in this milestone';
   dlg.showModal();
@@ -955,6 +1023,11 @@ function wire() {
       refresh();
     } catch (err) { alert(err.message); }
   });
+
+  $('#taskWsNew').addEventListener('click', () => createGroupInline('workstreams'));
+  $('#taskMsNew').addEventListener('click', () => createGroupInline('milestones'));
+  $('#wsComplete').addEventListener('click', () => toggleGroupComplete('workstreams', editingWsId, 'workstream', '#wsComplete', '#wsDlg'));
+  $('#msComplete').addEventListener('click', () => toggleGroupComplete('milestones', editingMsId, 'milestone', '#msComplete', '#msDlg'));
 
   $('#msForm').addEventListener('submit', async (e) => {
     const f = e.target;

@@ -647,6 +647,129 @@ describe('workstreams and milestones (new in v1)', () => {
   });
 });
 
+
+// A workstream or milestone is a container of work. Marking it complete, and
+// optionally closing what is left inside it, is the tidy-up that otherwise
+// means clicking through every task.
+describe('completing a workstream or milestone', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  const mk = async (title, extra) =>
+    (await s.api('POST', '/projects/seed/tasks', Object.assign({ title, workstream: 'WS1' }, extra))).body;
+
+  test('workstreams and milestones start active', async () => {
+    const ws = (await s.api('GET', '/projects/seed/workstreams')).body.workstreams;
+    assert.ok(ws.every((w) => w.status === 'active'), 'seeded documents get a status');
+    const ms = (await s.api('GET', '/projects/seed/milestones')).body.milestones;
+    assert.ok(ms.every((m) => m.status === 'active'));
+  });
+
+  test('completing without closeTasks leaves the tasks alone', async () => {
+    const t = await mk('still open');
+    const r = await s.api('POST', '/projects/seed/workstreams/WS1/complete', {});
+    assert.equal(r.status, 200);
+    assert.equal(r.body.status, 'complete');
+    assert.deepEqual(r.body.closed, []);
+    // Reported so marking a container done over unfinished work is visible.
+    assert.ok(r.body.stillOpen.includes(t.id));
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${t.id}`)).body.status, 'todo');
+  });
+
+  test('closeTasks moves the open ones to done', async () => {
+    await s.api('POST', '/projects/seed/workstreams/WS1', { status: 'active' });
+    const a = await mk('open a');
+    const b = await mk('open b', { status: 'in_progress' });
+    const r = await s.api('POST', '/projects/seed/workstreams/WS1/complete', { closeTasks: true });
+    assert.equal(r.status, 200);
+    assert.ok(r.body.closed.includes(a.id) && r.body.closed.includes(b.id));
+    assert.deepEqual(r.body.stillOpen, [], 'nothing left open');
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${a.id}`)).body.status, 'done');
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${b.id}`)).body.status, 'done');
+  });
+
+  test('cancelled tasks are not swept into done', async () => {
+    await s.api('POST', '/projects/seed/workstreams/WS1', { status: 'active' });
+    const c = await mk('abandoned', { status: 'cancelled', cancelledReason: 'descoped' });
+    const r = await s.api('POST', '/projects/seed/workstreams/WS1/complete', { closeTasks: true });
+    assert.ok(!r.body.closed.includes(c.id), 'cancelled is a decision, not an omission');
+    const after = (await s.api('GET', `/projects/seed/tasks/${c.id}`)).body;
+    assert.equal(after.status, 'cancelled');
+    assert.equal(after.cancelledReason, 'descoped');
+  });
+
+  test('a completed container can be reopened', async () => {
+    const r = await s.api('PATCH', '/projects/seed/workstreams/WS1', { status: 'active' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.status, 'active');
+  });
+
+  test('milestones complete the same way', async () => {
+    const t = await s.api('POST', '/projects/seed/tasks', { title: 'ms task', milestone: 'M1' });
+    const r = await s.api('POST', '/projects/seed/milestones/M1/complete', { closeTasks: true });
+    assert.equal(r.status, 200);
+    assert.ok(r.body.closed.includes(t.body.id));
+  });
+
+  test('an unknown container or a bad status is rejected', async () => {
+    assert.equal((await s.api('POST', '/projects/seed/workstreams/WS999/complete', {})).status, 404);
+    assert.equal((await s.api('POST', '/projects/seed/workstreams/WS1/complete', { status: 'finished' })).status, 422);
+    assert.equal((await s.api('POST', '/projects/seed/workstreams/WS1/complete', { closeTasks: 'yes' })).status, 422);
+  });
+});
+
+// Force applies to every guarded delete, not just tags.
+describe('force delete: workstreams, milestones, people', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('a referenced workstream is refused, then force clears the reference', async () => {
+    const t = await s.api('POST', '/projects/seed/tasks', { title: 'ws holder', workstream: 'WS2' });
+    const refused = await s.api('DELETE', '/projects/seed/workstreams/WS2');
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error.message, /force=true/);
+
+    const forced = await s.api('DELETE', '/projects/seed/workstreams/WS2?force=true');
+    assert.equal(forced.status, 200);
+    assert.ok(forced.body.cleared.includes(t.body.id));
+    // The task survives with the reference cleared, not deleted.
+    const after = await s.api('GET', `/projects/seed/tasks/${t.body.id}`);
+    assert.equal(after.status, 200);
+    assert.equal(after.body.workstream, '');
+  });
+
+  test('force clears a milestone reference the same way', async () => {
+    const t = await s.api('POST', '/projects/seed/tasks', { title: 'ms holder', milestone: 'M1' });
+    const forced = await s.api('DELETE', '/projects/seed/milestones/M1?force=true');
+    assert.equal(forced.status, 200);
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${t.body.id}`)).body.milestone, '');
+  });
+
+  test('force removing a person unassigns them but keeps any co-assignee', async () => {
+    await s.api('POST', '/people', { name: 'Leaver' });
+    const solo = await s.api('POST', '/projects/seed/tasks', { title: 'solo', owner: 'Leaver' });
+    const pair = await s.api('POST', '/projects/seed/tasks', { title: 'pair', owner: 'Leaver + Austen' });
+
+    assert.equal((await s.api('DELETE', '/people/Leaver')).status, 409);
+    const forced = await s.api('DELETE', '/people/Leaver?force=true');
+    assert.equal(forced.status, 200);
+    assert.equal(forced.body.unassigned, 2);
+
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${solo.body.id}`)).body.owner, '');
+    // Only their name is stripped; the other assignee stays.
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${pair.body.id}`)).body.owner, 'Austen');
+  });
+
+  test('unforced deletes still return a bare 204 when unreferenced', async () => {
+    const w = await s.api('POST', '/projects/seed/workstreams', { name: 'Spare WS' });
+    const r = await s.api('DELETE', `/projects/seed/workstreams/${w.body.id}`);
+    assert.equal(r.status, 204);
+    assert.equal(r.text, '');
+  });
+});
+
 describe('tags and export', () => {
   let s;
   before(async () => { s = await startServer(); });

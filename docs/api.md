@@ -208,8 +208,20 @@ partial.
 `total` is the count **after** filtering and **before** pagination.
 
 **Deleting a workstream or milestone** that tasks still reference fails with
-`409 still_referenced`, listing the offending task ids. Clear or reassign those
-tasks first. This keeps the Markdown/CSV exports free of dangling references.
+`409 still_referenced`, listing the offending task ids — add **`?force=true`**
+to clear the reference from those tasks and delete anyway. The same flag applies
+to `DELETE /people/{name}`, which unassigns the person first (a co-assignee on
+the same task survives), and to tag deletion. In every case the guard is the
+default so a script cannot cascade by accident, forced deletes return `200` with
+a report instead of `204`, and **the tasks themselves are never deleted**.
+
+**Completing a workstream or milestone.**
+`POST /api/v1/projects/{slug}/{workstreams|milestones}/{id}/complete` sets its
+`status` to `complete`. Pass `{ "closeTasks": true }` to also move its still-open
+tasks to `done`. Cancelled tasks are left alone — cancelled is a decision, not
+an omission. The response reports `closed` and `stillOpen`, so completing a
+container over unfinished work is visible rather than silent. `status: "active"`
+reopens it.
 
 ## Object shapes
 

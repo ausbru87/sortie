@@ -1050,3 +1050,9 @@ tr.adminGroup:first-child td { padding-top: 4px; }
   font-family: "JetBrains Mono", "Geist Mono", monospace;
   font-size: 10px; color: var(--muted);
 }
+
+/* A selector with an inline create button, so a missing workstream or
+   milestone does not mean abandoning the task you are writing. */
+.selectAdd { display: flex; gap: 6px; align-items: stretch; min-width: 0; }
+.selectAdd select { flex: 1; min-width: 0; }
+.selectAddBtn { flex: 0 0 auto; padding: 0 11px; font-size: 16px; line-height: 1; }

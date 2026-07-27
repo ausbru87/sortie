@@ -291,8 +291,18 @@
         </div>
 
         <aside class="dlgSide">
-          <div class="field"><label>Workstream</label><select name="workstream" id="taskWs"></select></div>
-          <div class="field"><label>Milestone</label><select name="milestone" id="taskMs"></select></div>
+          <div class="field"><label>Workstream</label>
+            <div class="selectAdd">
+              <select name="workstream" id="taskWs"></select>
+              <button type="button" class="ghost selectAddBtn" id="taskWsNew" title="Create a workstream">+</button>
+            </div>
+          </div>
+          <div class="field"><label>Milestone</label>
+            <div class="selectAdd">
+              <select name="milestone" id="taskMs"></select>
+              <button type="button" class="ghost selectAddBtn" id="taskMsNew" title="Create a milestone">+</button>
+            </div>
+          </div>
           <div class="field row2">
             <div class="field">
             <label>Assignee <span class="hint" id="ownerCount"></span></label>
@@ -379,6 +389,7 @@
       </div>
       <div class="dlg-foot">
         <button type="button" class="linkish dlgDanger" id="wsDelete">Delete</button>
+        <button type="button" class="ghost" id="wsComplete">Mark complete</button>
         <button type="button" class="ghost" id="wsGoTasks">Go to workstream tasks</button>
         <button type="button" class="ghost" data-close>Cancel</button>
         <button type="submit" class="primary">Save</button>
@@ -397,6 +408,7 @@
       </div>
       <div class="dlg-foot">
         <button type="button" class="linkish dlgDanger" id="msDelete">Delete</button>
+        <button type="button" class="ghost" id="msComplete">Mark complete</button>
         <button type="button" class="ghost" id="msGoTasks">Go to milestone tasks</button>
         <button type="button" class="ghost" data-close>Cancel</button>
         <button type="submit" class="primary">Save</button>
