@@ -1,11 +1,13 @@
 /* ================================================================
-   Coder brand tokens
-   Source: Coder Brand Design System (coder.com/brand)
+   Design tokens
    Palette: near-black ink + electric purple accent family.
-   Product UI typeface: Geist / Geist Mono (loaded via Google Fonts).
+   UI typeface: Geist / Geist Mono (loaded via Google Fonts).
+
+   Every colour below is a plain value with no vendor attachment —
+   change --accent and its two relatives to re-skin the whole app.
    ================================================================ */
 :root {
-  /* Core surfaces (brand: --coder-ink, --coder-ink-soft) */
+  /* Core surfaces */
   --bg: #090b0b;
   --panel: #17161a;
   --panel-2: #201f26;
@@ -17,23 +19,23 @@
   --backdrop: rgba(0, 0, 0, 0.6);
 
   /* Brand accent family */
-  --accent: #7511e2;       /* coder-purple-600, primary CTA */
-  --accent-hover: #9747ff; /* coder-purple-500 */
-  --accent-soft: #bc7cff;  /* coder-purple-400, text-on-dark accent */
+  --accent: #7511e2;       /* primary CTA */
+  --accent-hover: #9747ff; /* hover / pressed */
+  --accent-soft: #bc7cff;  /* accent text on a dark surface */
 
-  /* Semantic status colors, mapped to brand accents */
-  --todo: #a19cc8;         /* purple-300, muted lavender */
-  --in_progress: #4893fc;  /* brand blue */
-  --blocked: #ff8067;      /* brand coral */
-  --done: #66ffab;         /* brand green */
+  /* Semantic status colours */
+  --todo: #a19cc8;         /* muted lavender */
+  --in_progress: #4893fc;  /* blue */
+  --blocked: #ff8067;      /* coral */
+  --done: #66ffab;         /* green */
   --high: #ff8067;
   --medium: #4893fc;
   --low: #a19cc8;
 }
 
-/* Light mode: brand light surfaces (white / gray-100 / gray-50) with
-   near-black ink text. Accent stays the same brand purple in both modes;
-   the "soft" accent shifts darker so it stays legible on a white surface. */
+/* Light mode: white / near-white surfaces with near-black ink. The accent
+   hue is unchanged across modes; the "soft" accent shifts darker so it stays
+   legible on a white surface. */
 :root[data-theme="light"] {
   --bg: #f8f2f1;
   --panel: #ffffff;
@@ -166,7 +168,7 @@ main { padding: 24px 28px; max-width: 1200px; margin: 0 auto; }
   border-top: 1px solid var(--line);
   margin-top: 12px;
 }
-.footerMark { width: 64px; height: auto; color: rgba(255, 255, 255, 0.55); }
+.footerMark { width: 22px; height: auto; color: var(--muted); }
 .footerLabel {
   font-family: "Geist Mono", "IBM Plex Mono", monospace;
   font-size: 11px;

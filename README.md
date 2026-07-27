@@ -6,7 +6,7 @@ Node 18+. No `npm install`, no database, no external services.
 - Multiple projects, each with its own tasks / workstreams / milestones / risks.
 - Kanban board and list views, drag-and-drop, click-to-edit.
 - Markdown descriptions, subtasks, tags, filters, search.
-- Dark and light themes (Coder brand palette + Geist typeface).
+- Dark and light themes (near-black ink + electric purple accent, Geist typeface).
 - Task states: `todo`, `in_progress`, `blocked`, `done`, `cancelled` (cancellation
   requires a reason).
 - Data persisted to plain JSON files; human-readable Markdown / CSV exports
@@ -183,9 +183,8 @@ If you want TLS or a public hostname, front it with `nginx`, `caddy`, or
 
 ### Container
 
-`node:20-alpine` (or any Node 18+ base) is sufficient. Something like:
-
-See the bundled [`Dockerfile`](Dockerfile). Note it copies `openapi.yaml` as well
+`node:20-alpine` (or any Node 18+ base) is sufficient — see the bundled
+[`Dockerfile`](Dockerfile). Note it copies `openapi.yaml` as well
 as the code — the server serves that file at `GET /openapi.yaml`, so leaving it
 out makes the spec endpoint 404.
 
@@ -218,7 +217,9 @@ Restoring is `tar xzf backup.tgz` next to `server.js`. No migrations to run.
 
 - Fonts (Geist / Geist Mono) are loaded from Google Fonts. The app degrades to
   system sans-serif if that CDN is unreachable. Nothing else calls the internet.
-- The Coder wordmark SVGs under `public/brand/` are decorative. Replace them
-  freely if you fork this for another brand.
+- Branding is deliberately generic: the header/footer glyph is three descending
+  bars, inlined in `public/index.html`, and `public/brand/logos/favicon.svg` is
+  the same shape. To re-skin, change `--accent` (and its `-hover`/`-soft`
+  relatives) in `public/styles.css` and swap those two glyphs.
 - Static assets are served with `Cache-Control: no-cache` so edits during
   development show up immediately without a hard reload.
