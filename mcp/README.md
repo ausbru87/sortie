@@ -58,7 +58,7 @@ and each tool call then reports an actionable error.
 
 ## Tools
 
-26 tools. Reads are annotated `readOnlyHint`; deletes are annotated
+27 tools. Reads are annotated `readOnlyHint`; deletes are annotated
 `destructiveHint` so clients can prompt before running them.
 
 ### Projects
@@ -84,6 +84,22 @@ and each tool call then reports an actionable error.
 
 `list_risks` / `create_risk` / `update_risk` / `delete_risk`, and the same four
 for `workstream` and `milestone`.
+
+### Tags
+
+Tags are a **closed vocabulary** — a task may carry at most 4, and each must
+already be registered globally or in the project.
+
+| Tool | Purpose |
+|---|---|
+| `list_tags` | With a slug, the vocabulary that project may use. Without one, the global vocabulary with usage across all projects. |
+| `create_tag` | Register a new tag, global or project-scoped. |
+| `update_tag` | Rename (cascades to tasks), merge into an existing tag, promote to global, demote to a project, or set a description. |
+| `delete_tag` | Remove one. Refused while any task carries it. |
+
+`update_tag` is the important one: a tag in use **cannot be deleted**, so
+renaming is the only way to fix a typo, and renaming onto an existing name is
+how you collapse near-duplicates.
 
 ## Resources
 

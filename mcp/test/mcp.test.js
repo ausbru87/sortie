@@ -131,7 +131,7 @@ describe('mcp server against a live tracker', () => {
       'export_project', 'get_overview', 'get_project', 'get_project_state', 'get_task',
       'list_milestones', 'list_projects', 'list_risks', 'list_tags', 'list_tasks', 'list_workstreams',
       'move_task',
-      'update_milestone', 'update_project', 'update_risk', 'update_task', 'update_workstream',
+      'update_milestone', 'update_project', 'update_risk', 'update_tag', 'update_task', 'update_workstream',
     ].sort();
     assert.deepEqual(names, expected);
 
@@ -369,6 +369,33 @@ describe('mcp server against a live tracker', () => {
     assert.equal(r.report.clearedWorkstream, 'Platform');
     assert.deepEqual(r.report.droppedTags, ['movable']);
     assert.deepEqual(r.task.tags, []);
+  });
+
+  test('list_tags without a slug returns the global vocabulary', async () => {
+    const out = jsonOf(await client.callTool({ name: 'list_tags', arguments: {} }));
+    assert.ok(Array.isArray(out.tags));
+    assert.ok(out.tags.every((t) => t.scope === 'global'), 'global endpoint returns only global tags');
+  });
+
+  test('update_tag renames a tag and retags the tasks carrying it', async () => {
+    jsonOf(await client.callTool({ name: 'create_tag', arguments: { name: 'typoo', scope: 'project', slug: 'mcp-seed' } }));
+    const t = jsonOf(await client.callTool({
+      name: 'create_task', arguments: { slug: 'mcp-seed', title: 'carries typo', tags: ['typoo'] } }));
+    jsonOf(await client.callTool({
+      name: 'update_tag', arguments: { name: 'typoo', scope: 'project', slug: 'mcp-seed', new_name: 'typo-fixed' } }));
+    // A tag in use cannot be deleted, so rename is the only route -- and it has
+    // to carry the tasks with it.
+    const after = jsonOf(await client.callTool({ name: 'get_task', arguments: { slug: 'mcp-seed', task_id: t.id } }));
+    assert.deepEqual(after.tags, ['typo-fixed']);
+  });
+
+  test('update_tag promotes a project tag to global', async () => {
+    jsonOf(await client.callTool({ name: 'create_tag', arguments: { name: 'risingstar', scope: 'project', slug: 'mcp-seed' } }));
+    const r = jsonOf(await client.callTool({
+      name: 'update_tag', arguments: { name: 'risingstar', scope: 'project', slug: 'mcp-seed', new_scope: 'global' } }));
+    assert.equal(r.scope, 'global');
+    const globals = jsonOf(await client.callTool({ name: 'list_tags', arguments: {} }));
+    assert.ok(globals.tags.some((x) => x.name === 'risingstar'));
   });
 
   test('export_project returns Markdown text, not JSON', async () => {

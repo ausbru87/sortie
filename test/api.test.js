@@ -1150,6 +1150,126 @@ describe('tag vocabulary', () => {
   });
 });
 
+
+// Renaming is the only way to change a tag that is in use: deletion is refused
+// while any task carries it, so without a cascading rename a typo is permanent.
+describe('tag management: rename, merge, promote, demote', () => {
+  let s;
+  before(async () => {
+    s = await startServer();
+    await s.api('POST', '/projects', { name: 'Second' });
+  });
+  after(() => s.stop());
+
+  test('renaming a project tag retags every task carrying it', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'tyop' });
+    const t1 = await s.api('POST', '/projects/seed/tasks', { title: 'a', tags: ['tyop'] });
+    const t2 = await s.api('POST', '/projects/seed/tasks', { title: 'b', tags: ['tyop', 'alpha'] });
+
+    const r = await s.api('PATCH', '/projects/seed/tags/tyop', { name: 'typo' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.name, 'typo');
+
+    assert.deepEqual((await s.api('GET', `/projects/seed/tasks/${t1.body.id}`)).body.tags, ['typo']);
+    assert.deepEqual((await s.api('GET', `/projects/seed/tasks/${t2.body.id}`)).body.tags, ['typo', 'alpha']);
+    const names = (await s.api('GET', '/projects/seed/tags')).body.tags.map((x) => x.name);
+    assert.ok(names.includes('typo') && !names.includes('tyop'));
+  });
+
+  test('renaming onto an existing tag merges them and de-duplicates', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'keepme' });
+    await s.api('POST', '/projects/seed/tags', { name: 'dropme' });
+    const both = await s.api('POST', '/projects/seed/tasks', { title: 'has both', tags: ['keepme', 'dropme'] });
+    const onlyOld = await s.api('POST', '/projects/seed/tasks', { title: 'has old', tags: ['dropme'] });
+
+    const r = await s.api('PATCH', '/projects/seed/tags/dropme', { name: 'keepme' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.merged, true);
+
+    // The task carrying both must end up with one, not a duplicate pair.
+    assert.deepEqual((await s.api('GET', `/projects/seed/tasks/${both.body.id}`)).body.tags, ['keepme']);
+    assert.deepEqual((await s.api('GET', `/projects/seed/tasks/${onlyOld.body.id}`)).body.tags, ['keepme']);
+    const names = (await s.api('GET', '/projects/seed/tags')).body.tags.map((x) => x.name);
+    assert.ok(!names.includes('dropme'), 'the merged-away entry is gone');
+  });
+
+  test('promoting a project tag makes it usable everywhere', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'promoteme' });
+    // Before promotion the other project cannot use it.
+    assert.equal((await s.api('POST', '/projects/second/tasks', { title: 'x', tags: ['promoteme'] })).status, 422);
+
+    const r = await s.api('PATCH', '/projects/seed/tags/promoteme', { scope: 'global' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.scope, 'global');
+
+    assert.equal((await s.api('POST', '/projects/second/tasks', { title: 'x', tags: ['promoteme'] })).status, 201);
+    const seedView = (await s.api('GET', '/projects/seed/tags')).body.tags.find((t) => t.name === 'promoteme');
+    assert.equal(seedView.scope, 'global', 'the origin project now sees it as global, not its own');
+  });
+
+  test('promoting cleans up redundant local copies in other projects', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'dupe-name' });
+    await s.api('POST', '/projects/second/tags', { name: 'dupe-name' });
+    const r = await s.api('PATCH', '/projects/seed/tags/dupe-name', { scope: 'global' });
+    assert.equal(r.status, 200);
+    // Two definitions of one tag means two places to edit it; the promotion
+    // leaves exactly one.
+    assert.ok(r.body.localCopiesRemoved.includes('second'), JSON.stringify(r.body));
+    const secondTags = (await s.api('GET', '/projects/second/tags')).body.tags.filter((t) => t.name === 'dupe-name');
+    assert.equal(secondTags.length, 1);
+    assert.equal(secondTags[0].scope, 'global');
+  });
+
+  test('demoting a global tag to one project works when only that project uses it', async () => {
+    await s.api('POST', '/tags', { name: 'demoteme' });
+    await s.api('POST', '/projects/seed/tasks', { title: 'uses it', tags: ['demoteme'] });
+    const r = await s.api('PATCH', '/tags/demoteme', { scope: 'project', slug: 'seed' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.demotedTo, 'seed');
+    assert.equal((await s.api('GET', '/projects/seed/tags')).body.tags.find((t) => t.name === 'demoteme').scope, 'project');
+    // And it is no longer available to the other project.
+    assert.equal((await s.api('POST', '/projects/second/tasks', { title: 'y', tags: ['demoteme'] })).status, 422);
+  });
+
+  test('demoting is refused while another project still uses the tag', async () => {
+    await s.api('POST', '/tags', { name: 'shared-tag' });
+    await s.api('POST', '/projects/seed/tasks', { title: 'seed uses', tags: ['shared-tag'] });
+    await s.api('POST', '/projects/second/tasks', { title: 'second uses', tags: ['shared-tag'] });
+
+    const r = await s.api('PATCH', '/tags/shared-tag', { scope: 'project', slug: 'seed' });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, 'still_referenced');
+    // Naming the offenders is the point -- otherwise you cannot act on it.
+    assert.match(r.body.error.message, /second\//);
+    // And nothing moved.
+    assert.equal((await s.api('GET', '/projects/second/tags')).body.tags.find((t) => t.name === 'shared-tag').scope, 'global');
+  });
+
+  test('a global rename cascades across every project', async () => {
+    await s.api('POST', '/tags', { name: 'globl' });
+    const a = await s.api('POST', '/projects/seed/tasks', { title: 'a', tags: ['globl'] });
+    const b = await s.api('POST', '/projects/second/tasks', { title: 'b', tags: ['globl'] });
+    const r = await s.api('PATCH', '/tags/globl', { name: 'global-fixed' });
+    assert.equal(r.status, 200);
+    assert.deepEqual((await s.api('GET', `/projects/seed/tasks/${a.body.id}`)).body.tags, ['global-fixed']);
+    assert.deepEqual((await s.api('GET', `/projects/second/tasks/${b.body.id}`)).body.tags, ['global-fixed']);
+  });
+
+  test('description can be set without touching the name', async () => {
+    await s.api('POST', '/tags', { name: 'described' });
+    const r = await s.api('PATCH', '/tags/described', { description: 'what it means' });
+    assert.equal(r.status, 200);
+    assert.equal((await s.api('GET', '/tags')).body.tags.find((t) => t.name === 'described').description, 'what it means');
+  });
+
+  test('scope changes validate their arguments', async () => {
+    await s.api('POST', '/tags', { name: 'argcheck' });
+    assert.equal((await s.api('PATCH', '/tags/argcheck', { scope: 'project' })).status, 422, 'demote needs a slug');
+    assert.equal((await s.api('PATCH', '/tags/nope', { description: 'x' })).status, 404);
+    assert.equal((await s.api('PATCH', '/projects/seed/tags/alpha', { name: 'bad/name' })).status, 422);
+  });
+});
+
 describe('overview (dashboard rollup)', () => {
   let s;
   // Dates are computed relative to the server's "today" so the suite does not

@@ -1539,6 +1539,203 @@ async function transferTask(req, res, { slug, id }) {
   });
 }
 
+
+/**
+ * Rename a tag across the given projects' tasks. If `to` already exists in a
+ * project's vocabulary this is a MERGE: tasks carrying both end up with one.
+ * Returns per-project counts of tasks touched.
+ *
+ * Merging can only ever reduce a task's tag count, so the 4-tag cap cannot be
+ * violated by this operation.
+ */
+function retagAcross(slugs, from, to) {
+  const touched = {};
+  for (const slug of slugs) {
+    let data;
+    try { data = loadProject(slug); } catch (e) { continue; }
+    let n = 0;
+    for (const t of data.tasks) {
+      if (!t.tags.some((x) => tagKey(x) === tagKey(from))) continue;
+      const next = [];
+      const seen = new Set();
+      for (const tag of t.tags) {
+        const name = tagKey(tag) === tagKey(from) ? to : tag;
+        if (seen.has(tagKey(name))) continue;   // the merge case
+        seen.add(tagKey(name));
+        next.push(name);
+      }
+      t.tags = next;
+      n += 1;
+    }
+    // Drop a now-redundant project entry when merging into an existing name.
+    const before = data.tags.length;
+    if (tagKey(from) !== tagKey(to)) {
+      const hasTo = data.tags.some((x) => tagKey(x.name) === tagKey(to));
+      data.tags = data.tags.filter((x) => tagKey(x.name) !== tagKey(from) || !hasTo);
+      data.tags = data.tags.map((x) => (tagKey(x.name) === tagKey(from) ? { ...x, name: to } : x));
+    }
+    if (n || data.tags.length !== before) {
+      persistProject(slug, data);
+      touched[slug] = n;
+    }
+  }
+  return touched;
+}
+
+// PATCH /api/v1/tags/:name — rename (cascading across every project), merge
+// into an existing tag, or edit the description.
+async function updateGlobalTag(req, res, { name }) {
+  const body = await readBody(req);
+  const errs = new FieldErrors();
+  const rename = body.name != null ? validateTagName(errs, body.name) : undefined;
+  const description = optionalString(errs, body, 'description', { max: 500 });
+  const scope = optionalEnum(errs, body, 'scope', ['project', 'global']);
+  if (scope === 'project' && !body.slug) errs.add('slug', 'is required when demoting to project scope');
+  errs.throwIfAny();
+
+  // Demote to a single project. Refused if any OTHER project's tasks use it --
+  // they would be left carrying a tag no vocabulary contains, and their next
+  // save would fail validation.
+  if (scope === 'project') {
+    const target = assertSlug(String(body.slug));
+    requireProject(target);
+    const demoted = await withLock('::tags', async () => {
+      const globals = loadGlobalTags();
+      const idx = globals.findIndex((t) => tagKey(t.name) === tagKey(name));
+      if (idx === -1) throw notFound('no such global tag: ' + name);
+
+      const strays = [];
+      for (const p of loadRegistry()) {
+        if (p.slug === target) continue;
+        let d;
+        try { d = loadProject(p.slug); } catch (e) { continue; }
+        for (const t of d.tasks) {
+          if (t.tags.some((x) => tagKey(x) === tagKey(name))) strays.push(p.slug + '/' + t.id);
+        }
+      }
+      if (strays.length) {
+        throw new ApiError(409, 'still_referenced',
+          'tag "' + name + '" is used outside ' + target + ' by ' + strays.length +
+          ' task(s): ' + strays.slice(0, 10).join(', ') + (strays.length > 10 ? ', …' : '') +
+          '. Untag them, or keep the tag global.');
+      }
+      const entry = globals[idx];
+      globals.splice(idx, 1);
+      saveGlobalTags(globals);
+
+      const d = loadProject(target);
+      if (!d.tags.some((t) => tagKey(t.name) === tagKey(entry.name))) {
+        d.tags.push(description !== undefined ? { ...entry, description } : entry);
+        d.tags.sort((a, b) => a.name.localeCompare(b.name));
+        persistProject(target, d);
+      }
+      return { name: entry.name, scope: 'project', demotedTo: target };
+    });
+    return sendJson(res, 200, demoted);
+  }
+
+  const out = await withLock('::tags', async () => {
+    const list = loadGlobalTags();
+    const idx = list.findIndex((t) => tagKey(t.name) === tagKey(name));
+    if (idx === -1) throw notFound('no such global tag: ' + name);
+    if (description !== undefined) list[idx].description = description;
+
+    let merged = false;
+    let touched = {};
+    if (rename && tagKey(rename) !== tagKey(name)) {
+      const clash = list.findIndex((t) => tagKey(t.name) === tagKey(rename));
+      merged = clash !== -1 && clash !== idx;
+      // A global rename has to reach every project's tasks, or they would be
+      // left carrying a tag no vocabulary contains.
+      touched = retagAcross(loadRegistry().map((p) => p.slug), name, rename);
+      if (merged) list.splice(idx, 1);
+      else list[idx].name = rename;
+    } else if (rename) {
+      list[idx].name = rename;   // case-only change
+    }
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    saveGlobalTags(list);
+    return { name: rename || list[idx].name, scope: 'global', merged, retagged: touched };
+  });
+  sendJson(res, 200, out);
+}
+
+// PATCH /api/v1/projects/:slug/tags/:name — same, scoped to one project.
+async function updateProjectTag(req, res, { slug, name }) {
+  requireProject(slug);
+  const body = await readBody(req);
+  const errs = new FieldErrors();
+  const rename = body.name != null ? validateTagName(errs, body.name) : undefined;
+  const description = optionalString(errs, body, 'description', { max: 500 });
+  errs.throwIfAny();
+
+  const scope = optionalEnum(errs, body, 'scope', ['project', 'global']);
+  errs.throwIfAny();
+
+  if (rename && loadGlobalTags().some((t) => tagKey(t.name) === tagKey(rename))) {
+    throw new ApiError(409, 'tag_exists',
+      '"' + rename + '" is a global tag; merge into it from the global endpoint instead');
+  }
+
+  // Promote to the global vocabulary. Tasks already carrying it need no change
+  // -- the tag simply resolves from the global list instead of this project's.
+  if (scope === 'global') {
+    const promoted = await withLock('::tags', async () => {
+      const data = loadProject(slug);
+      const idx = (data.tags || []).findIndex((t) => tagKey(t.name) === tagKey(name));
+      if (idx === -1) throw notFound('no such project tag: ' + name);
+      const entry = data.tags[idx];
+
+      const globals = loadGlobalTags();
+      if (globals.some((t) => tagKey(t.name) === tagKey(entry.name))) {
+        throw new ApiError(409, 'tag_exists', '"' + entry.name + '" is already a global tag');
+      }
+      globals.push(description !== undefined ? { ...entry, description } : entry);
+      globals.sort((a, b) => a.name.localeCompare(b.name));
+      saveGlobalTags(globals);
+
+      // Any other project defining the same name locally is now redundant --
+      // the union would resolve it globally anyway, so leaving duplicates just
+      // creates two places to edit one tag.
+      const cleaned = [];
+      for (const p of loadRegistry()) {
+        let d;
+        try { d = loadProject(p.slug); } catch (e) { continue; }
+        const before = d.tags.length;
+        d.tags = d.tags.filter((t) => tagKey(t.name) !== tagKey(entry.name));
+        if (d.tags.length !== before) { persistProject(p.slug, d); cleaned.push(p.slug); }
+      }
+      return { name: entry.name, scope: 'global', promotedFrom: slug, localCopiesRemoved: cleaned };
+    });
+    return sendJson(res, 200, promoted);
+  }
+
+  const out = await withLock('::tags', async () => {
+    const data = loadProject(slug);
+    const idx = (data.tags || []).findIndex((t) => tagKey(t.name) === tagKey(name));
+    if (idx === -1) {
+      const global = loadGlobalTags().some((t) => tagKey(t.name) === tagKey(name));
+      throw notFound(global
+        ? 'tag "' + name + '" is global, not project-scoped; use PATCH /api/v1/tags/' + name
+        : 'no such project tag: ' + name);
+    }
+    if (description !== undefined) data.tags[idx].description = description;
+    let merged = false;
+    let touched = {};
+    if (rename && tagKey(rename) !== tagKey(name)) {
+      merged = data.tags.some((t, i) => i !== idx && tagKey(t.name) === tagKey(rename));
+      persistProject(slug, data);
+      touched = retagAcross([slug], name, rename);
+    } else {
+      if (rename) data.tags[idx].name = rename;
+      data.tags.sort((a, b) => a.name.localeCompare(b.name));
+      persistProject(slug, data);
+    }
+    return { name: rename || name, scope: 'project', merged, retagged: touched };
+  });
+  sendJson(res, 200, out);
+}
+
 // GET /api/v1/projects/:slug/tags
 //
 // The vocabulary available to this project -- global plus project-scoped --
@@ -1779,13 +1976,13 @@ const ROUTES = [
   { re: /^\/meta$/,                                  GET: getMeta },
   { re: /^\/overview$/,                              GET: getOverview },
   { re: /^\/tags$/,                                  GET: listGlobalTags, POST: createGlobalTag },
-  { re: /^\/tags\/([^/]+)$/,                          params: ['name'], DELETE: deleteGlobalTag },
+  { re: /^\/tags\/([^/]+)$/,                          params: ['name'], PATCH: updateGlobalTag, DELETE: deleteGlobalTag },
   { re: /^\/projects$/,                              GET: listProjects, POST: createProject },
   { re: /^\/projects\/([^/]+)$/,                     params: ['slug'],
     GET: getProject, PATCH: updateProject, DELETE: deleteProject },
   { re: /^\/projects\/([^/]+)\/state$/,              params: ['slug'], GET: getState },
   { re: /^\/projects\/([^/]+)\/tags$/,               params: ['slug'], GET: listTags, POST: createProjectTag },
-  { re: /^\/projects\/([^/]+)\/tags\/([^/]+)$/,       params: ['slug', 'name'], DELETE: deleteProjectTag },
+  { re: /^\/projects\/([^/]+)\/tags\/([^/]+)$/,       params: ['slug', 'name'], PATCH: updateProjectTag, DELETE: deleteProjectTag },
   { re: /^\/projects\/([^/]+)\/export$/,             params: ['slug'], GET: exportProject },
   { re: new RegExp('^/projects/([^/]+)/(' + COLLECTION_NAMES + ')$'), params: ['slug', 'collection'],
     GET: listItems, POST: createItem },

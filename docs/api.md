@@ -126,6 +126,7 @@ for high-frequency independent edits.
 | `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
 | `GET` | `/api/v1/overview` | Cross-project rollup for a dashboard. See below. |
 | `GET/POST` | `/api/v1/tags` | The global tag vocabulary / register a global tag. |
+| `PATCH` | `/api/v1/tags/{name}` | Rename (cascades everywhere), merge, demote to one project, or set description. |
 | `DELETE` | `/api/v1/tags/{name}` | Remove a global tag. `409` while in use. |
 
 ### Overview
@@ -162,6 +163,7 @@ zeroed counts rather than failing the whole response.
 | `DELETE` | `/api/v1/projects/{slug}` | `204`. Removes the data file and the exports. |
 | `GET` | `/api/v1/projects/{slug}/state` | The entire project document. Carries `ETag`. |
 | `GET/POST` | `/api/v1/projects/{slug}/tags` | The vocabulary this project may use / register a project-scoped tag. |
+| `PATCH` | `/api/v1/projects/{slug}/tags/{name}` | Rename, merge, promote to global, or set description. |
 | `DELETE` | `/api/v1/projects/{slug}/tags/{name}` | Remove a project tag. `409` while in use. |
 | `GET` | `/api/v1/projects/{slug}/export` | `?format=markdown\|tasks.csv\|risks.csv`. Returns text. |
 
@@ -236,8 +238,19 @@ with 18 used exactly once. Creating a tag is now a deliberate act.
 `GET /api/v1/projects/{slug}/tags` returns the whole available vocabulary with
 per-tag `uses`, plus `unused` and `singletons` lists so the sprawl is visible.
 
-Deleting a tag is refused with `409 still_referenced` while any task carries it.
-There is no rename: retag the tasks, then delete.
+Deleting a tag is refused with `409 still_referenced` while any task carries it —
+so **renaming is the only way to change a tag in use**, and it cascades:
+
+| Body | Effect |
+|---|---|
+| `{ "name": "newname" }` | Rename. Every task carrying the old name is retagged. |
+| `{ "name": "existing" }` | **Merge.** Tasks carrying both end up with one; the old entry is removed. Merging can only reduce a task's tag count, so the 4-tag cap is never breached. |
+| `{ "scope": "global" }` on a project tag | **Promote.** Now usable by every project; tasks are untouched. Redundant same-named copies in other projects are removed, so one tag has one definition. |
+| `{ "scope": "project", "slug": "x" }` on a global tag | **Demote** into project `x`. Refused with `409` if tasks outside `x` still use it, naming them. |
+| `{ "description": "..." }` | Set the description. |
+
+A global rename reaches every project's tasks — otherwise they would be left
+carrying a tag no vocabulary contains, and their next save would fail.
 
 **Existing data was not invalidated.** On first run the server seeds the
 vocabulary — a fixed set of workflow tags globally, and everything else each

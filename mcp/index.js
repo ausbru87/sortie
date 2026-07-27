@@ -101,6 +101,8 @@ const server = new McpServer(
       '- Tags are a CLOSED vocabulary and a task may carry at most 4. Call list_tags',
       '  to see what is allowed; register a genuinely new one with create_tag rather',
       '  than inventing it inline, which just fails validation.',
+      '- To fix or collapse a tag use update_tag: a tag in use cannot be deleted, so',
+      '  renaming (or merging into an existing tag) is the only way to change one.',
     ].join('\n'),
   }
 );
@@ -305,10 +307,52 @@ server.registerTool('delete_task', {
 
 server.registerTool('list_tags', {
   title: 'List available tags',
-  description: 'The tag vocabulary a project may use — global tags plus its own — with usage counts, and which are unused or used only once. Tags are a CLOSED vocabulary: a task can only carry tags from this list, so check here before setting any.',
-  inputSchema: { slug: slugArg },
+  description: 'With a slug: the vocabulary that project may use — its own tags plus all global ones — with usage counts and which are unused or used only once. Without a slug: the global vocabulary only, with usage counted across every project. Tags are a CLOSED vocabulary, so a task can only carry tags from this list; check here before setting any.',
+  inputSchema: {
+    slug: z.string().optional()
+      .describe('Project slug. Omit to list the global vocabulary across all projects.'),
+  },
   annotations: { readOnlyHint: true, openWorldHint: true },
-}, handler(async ({ slug }) => asText((await client.get(`/projects/${slug}/tags`)).data)));
+}, handler(async ({ slug }) =>
+  asText((await client.get(slug ? `/projects/${slug}/tags` : '/tags')).data)));
+
+server.registerTool('update_tag', {
+  title: 'Rename, merge, re-scope or describe a tag',
+  description: [
+    'The tag-management operation. Four things, depending on what you pass:',
+    '- rename: set new_name. Every task carrying the old name is retagged, so this is how you fix a typo — there is no other way, because a tag in use cannot be deleted.',
+    '- merge: set new_name to a tag that ALREADY exists. Tasks carrying both end up with one; the old entry disappears. This is how you collapse near-duplicates.',
+    '- promote: set scope to "global" on a project tag, making it available to every project. Tasks keep working unchanged. Redundant copies in other projects are cleaned up.',
+    '- demote: set scope to "project" on a global tag, plus target_slug. Refused if tasks outside that project still use it.',
+    'Also sets description. Use list_tags first to see what exists.',
+  ].join('\n'),
+  inputSchema: {
+    name: z.string().describe('Current tag name.'),
+    scope: z.enum(['project', 'global'])
+      .describe('Where the tag lives NOW. Use current_scope semantics: "project" means it is a project tag.'),
+    slug: z.string().optional().describe('Project slug. Required when scope is "project".'),
+    new_name: z.string().max(40).optional()
+      .describe('Rename to this. If it already exists, the two are merged.'),
+    new_scope: z.enum(['project', 'global']).optional()
+      .describe('"global" promotes a project tag; "project" demotes a global one.'),
+    target_slug: z.string().optional()
+      .describe('Which project a demoted tag lands in. Required when new_scope is "project".'),
+    description: z.string().max(500).optional(),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+}, handler(async ({ name, scope, slug, new_name, new_scope, target_slug, description }) => {
+  if (scope === 'project' && !slug) {
+    return { isError: true, content: [{ type: 'text', text: 'slug is required when scope is "project".' }] };
+  }
+  if (new_scope === 'project' && !target_slug) {
+    return { isError: true, content: [{ type: 'text', text: 'target_slug is required when demoting to project scope.' }] };
+  }
+  const path = scope === 'global'
+    ? `/tags/${encodeURIComponent(name)}`
+    : `/projects/${slug}/tags/${encodeURIComponent(name)}`;
+  const body = defined({ name: new_name, description, scope: new_scope, slug: target_slug });
+  return asText((await client.patch(path, body)).data);
+}));
 
 server.registerTool('create_tag', {
   title: 'Register a tag',
