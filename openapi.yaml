@@ -678,13 +678,238 @@ paths:
       description: |
         Refuses with `409 still_referenced` if any task still points at this
         workstream, rather than leaving dangling references in the exports.
-        Reassign or clear those tasks first.
-      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+        Reassign or clear those tasks first, or pass `force=true` to clear the
+        reference from them automatically. The tasks are never deleted.
+      parameters:
+        - $ref: "#/components/parameters/ifMatch"
+        - $ref: "#/components/parameters/force"
       responses:
-        "204": { description: Deleted }
+        "200":
+          description: Deleted, with the tasks whose reference was cleared.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: string }
+                  cleared:
+                    type: array
+                    items: { type: string }
+                    description: Task ids that no longer point at anything.
+        "204": { description: Deleted (nothing referenced it) }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "412": { $ref: "#/components/responses/PreconditionFailed" }
+
+  /projects/{slug}/{group}/{id}/complete:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+      - $ref: "#/components/parameters/id"
+      - name: group
+        in: path
+        required: true
+        schema: { type: string, enum: [workstreams, milestones] }
+    post:
+      tags: [workstreams]
+      operationId: completeGroup
+      summary: Mark a workstream or milestone complete.
+      description: |
+        Sets `status` to `complete`, and with `closeTasks` also moves the tasks
+        still open inside it to `done` -- the "everything here is finished"
+        tidy-up that otherwise means opening each task in turn.
+
+        **Cancelled tasks are left alone.** Cancelled is a decision with a
+        recorded reason; sweeping it into `done` would rewrite it.
+
+        The response reports `closed` and `stillOpen`, so completing a
+        container over unfinished work is visible rather than silent. Send
+        `status: active` to reopen.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                closeTasks:
+                  type: boolean
+                  default: false
+                  description: Also move every still-open task in it to `done`.
+                status:
+                  type: string
+                  enum: [active, complete]
+                  default: complete
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  status: { type: string, enum: [active, complete] }
+                  tasks: { type: integer, description: How many tasks are in it. }
+                  closed:
+                    type: array
+                    items: { type: string }
+                    description: Task ids this call moved to `done`.
+                  stillOpen:
+                    type: array
+                    items: { type: string }
+                    description: Open task ids left as they were.
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /people:
+    get:
+      tags: [people]
+      operationId: listPeople
+      summary: The assignee roster, with a task count each.
+      description: |
+        A closed vocabulary, like tags. An assignee is the person accountable
+        for an outcome, so `owner` accepts only names on this roster -- which
+        is what makes a per-person task list possible later.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  people:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        description: { type: string }
+                        tasks: { type: integer }
+                  total: { type: integer }
+    post:
+      tags: [people]
+      operationId: createPerson
+      summary: Register someone.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  maxLength: 60
+                  description: |
+                    No `+`, which is the separator for multiple assignees on
+                    one task.
+                description: { type: string, maxLength: 200 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string }
+                  description: { type: string }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /people/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [people]
+      operationId: deletePerson
+      summary: Take someone off the roster.
+      description: |
+        Refused with `409` while any task is still assigned to them, unless you
+        pass `force=true`, which unassigns them first. Force strips only their
+        name from each `owner`, so a co-assignee on the same task survives; no
+        task is deleted.
+      parameters: [{ $ref: "#/components/parameters/force" }]
+      responses:
+        "200":
+          description: Removed, with the tasks they were unassigned from.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed: { type: string }
+                  unassigned:
+                    type: array
+                    items: { type: string }
+        "204": { description: Removed (they held no tasks) }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /settings:
+    get:
+      tags: [settings]
+      operationId: getSettings
+      summary: Read the appearance settings.
+      description: |
+        The instance-wide accent colour and classification banner. Server-held
+        rather than per-browser on purpose: these describe the deployment, not
+        one person's preference. If this instance is marked CUI, it is marked
+        CUI on every screen that opens it.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SettingsPayload" }
+    patch:
+      tags: [settings]
+      operationId: updateSettings
+      summary: Change the appearance settings.
+      description: Merges -- send only what changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                accent:
+                  type: string
+                  description: |
+                    Hex colour like `#0d9488`. `""` resets to the default,
+                    which is otherwise impossible to recover without knowing
+                    the original by heart. Only the base hue is stored; its
+                    hover and "soft" relatives are mixed from it per theme.
+                  example: "#0d9488"
+                classification:
+                  type: object
+                  properties:
+                    enabled: { type: boolean }
+                    level:
+                      type: string
+                      enum: [unclassified, cui, confidential, secret, top-secret]
+                    caveat:
+                      type: string
+                      maxLength: 60
+                      description: |
+                        Appended to the label after `//`. Upper-cased, and
+                        restricted to marking syntax (letters, digits and
+                        `/ , ( ) . _ -`) so it cannot carry newlines or markup
+                        into the banner. `""` clears it.
+                      example: NOFORN
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SettingsPayload" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
 
   /projects/{slug}/milestones:
     parameters:
@@ -772,10 +997,25 @@ paths:
     delete:
       tags: [milestones]
       operationId: deleteMilestone
-      description: Same `409 still_referenced` guard as workstreams.
-      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      description: |
+        Same `409 still_referenced` guard as workstreams, and the same
+        `force=true` escape from it.
+      parameters:
+        - $ref: "#/components/parameters/ifMatch"
+        - $ref: "#/components/parameters/force"
       responses:
-        "204": { description: Deleted }
+        "200":
+          description: Deleted, with the tasks whose reference was cleared.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: string }
+                  cleared:
+                    type: array
+                    items: { type: string }
+        "204": { description: Deleted (nothing referenced it) }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "412": { $ref: "#/components/responses/PreconditionFailed" }
@@ -807,6 +1047,16 @@ components:
         Project document ETag from a previous read. The mutation is rejected with
         `412` if the project changed since. `*` always matches.
       schema: { type: string }
+    force:
+      name: force
+      in: query
+      required: false
+      description: |
+        Delete anyway, clearing whatever still references the target first.
+        The guard is the default so a script cannot cascade by accident; a
+        forced delete returns `200` with a report of what it touched instead
+        of a bare `204`. Nothing that holds the reference is itself deleted.
+      schema: { type: boolean }
     limit:
       name: limit
       in: query
@@ -866,6 +1116,64 @@ components:
                       message: is not a real calendar date
 
   schemas:
+    ClassificationLevel:
+      type: object
+      description: |
+        A marking level. There is no universally mandated hex value for a
+        classification marking, so `color` is the convention in common use, not
+        an authority -- which is exactly why `label` is always rendered too.
+
+        `text` is the foreground to use on that background. It is supplied
+        rather than derived because the answer is not uniform: white fails
+        badly on the TOP SECRET orange (2.3:1) where black clears 9:1, while
+        every other level needs white.
+      properties:
+        id:    { type: string, example: secret }
+        label: { type: string, example: SECRET }
+        color: { type: string, example: "#c8102e" }
+        text:  { type: string, example: "#ffffff" }
+    SettingsPayload:
+      type: object
+      description: |
+        `settings` is what is stored; `resolved` is what to render, with the
+        banner string already assembled.
+
+        The banner is a **visual aid, not access control** -- it is drawn by
+        the browser from settings this endpoint hands to anyone who can reach
+        it. It tells a reader how to treat what is on screen; it does not stop
+        anyone reaching it.
+      properties:
+        settings:
+          type: object
+          properties:
+            accent: { type: string, example: "#7511e2" }
+            classification:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                level:   { type: string, example: unclassified }
+                caveat:  { type: string, example: "" }
+        resolved:
+          type: object
+          properties:
+            accent: { type: string }
+            classification:
+              allOf:
+                - $ref: "#/components/schemas/ClassificationLevel"
+                - type: object
+                  properties:
+                    caveat: { type: string }
+                    banner:
+                      type: string
+                      description: The label, plus `//` and the caveat if set.
+                      example: SECRET//NOFORN
+        levels:
+          type: array
+          description: Every level, in ascending order.
+          items: { $ref: "#/components/schemas/ClassificationLevel" }
+        defaults:
+          type: object
+          description: What a reset restores.
     Error:
       type: object
       required: [error]

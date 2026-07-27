@@ -125,8 +125,9 @@ for high-frequency independent edits.
 | `GET` | `/openapi.yaml` | This API's spec. |
 | `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
 | `GET` | `/api/v1/overview` | Cross-project rollup for a dashboard. See below. |
+| `GET/PATCH` | `/api/v1/settings` | Appearance: accent colour and classification banner. |
 | `GET/POST` | `/api/v1/people` | The assignee roster / register someone. |
-| `DELETE` | `/api/v1/people/{name}` | Remove someone. `409` while still assigned. |
+| `DELETE` | `/api/v1/people/{name}` | Remove someone. `409` while still assigned, unless `?force=true`. |
 | `GET/POST` | `/api/v1/tags` | The global tag vocabulary / register a global tag. |
 | `PATCH` | `/api/v1/tags/{name}` | Rename (cascades everywhere), merge, demote to one project, or set description. |
 | `DELETE` | `/api/v1/tags/{name}` | Remove a global tag. `409` while in use; `?force=true` untags first. |
@@ -237,7 +238,67 @@ That canonicalisation is the point — free text had the same pair stored two
 ways.
 
 An unregistered name is a `422` that lists who is known. Register with
-`POST /api/v1/people`; removal is refused while anyone is still assigned.
+`POST /api/v1/people`; removal is refused while anyone is still assigned,
+unless you pass `?force=true`.
+
+## Appearance settings
+
+`GET /api/v1/settings` returns the instance-wide appearance, and `PATCH` changes
+it. Both are deliberately **server-side, not per-browser**: they are statements
+about the deployment rather than someone's preference. If this instance is
+marked CUI, it is marked CUI on every screen that opens it.
+
+```json
+{
+  "settings": { "accent": "#7511e2",
+                "classification": { "enabled": false, "level": "unclassified", "caveat": "" } },
+  "resolved": { "accent": "#7511e2",
+                "classification": { "id": "unclassified", "label": "UNCLASSIFIED",
+                                    "color": "#008000", "text": "#ffffff",
+                                    "caveat": "", "banner": "UNCLASSIFIED" } },
+  "levels":   [ /* the five below, in ascending order */ ],
+  "defaults": { /* what a reset restores */ }
+}
+```
+
+`settings` is what is stored; `resolved` is what to render, including the
+assembled `banner` string and the foreground colour to put on that background.
+A `PATCH` merges — send only what changes — and returns the same shape.
+
+**`accent`** is a hex colour. `""` resets it to the default, which is otherwise
+impossible to get back without knowing the original by heart. Only the base hue
+is stored; the hover and "soft" relatives are mixed from it in CSS, per theme,
+so a custom accent tracks light/dark automatically.
+
+**Classification levels** are a closed set. There is no universally mandated hex
+value for a marking, so these are the colours in common use — a convention, not
+an authority. That is also why the banner always renders the written label and
+why a free-text level is not offered: a marking nobody else recognises is not a
+marking.
+
+| `level` | Banner | Colour |
+| --- | --- | --- |
+| `unclassified` | UNCLASSIFIED | `#008000` |
+| `cui` | CUI | `#6f2c91` |
+| `confidential` | CONFIDENTIAL | `#005ea8` |
+| `secret` | SECRET | `#c8102e` |
+| `top-secret` | TOP SECRET | `#ff8c00` |
+
+`caveat` is appended after `//` — `{"level":"secret","caveat":"noforn"}` renders
+`SECRET//NOFORN`. It is upper-cased and restricted to marking syntax (letters,
+digits, and `/ , ( ) . _ -`), so it cannot carry newlines or markup into the
+banner. `""` clears it.
+
+`text` is shipped per level rather than derived in CSS because the answer is not
+uniform: white fails badly on the TOP SECRET orange (2.3:1) where black clears
+9:1, while every other level needs white. A test asserts every pair stays above
+4.5:1.
+
+**The banner is a visual aid, not access control.** It is rendered by the
+browser from settings the API hands out to anyone who can reach it. It tells a
+reader how to treat what is on screen; it does not stop anyone reaching it. On a
+brand-new browser with nothing cached there is a brief unmarked frame before the
+first fetch resolves, for the same reason.
 On first run the roster is seeded from the owners already in use, splitting
 compound values so it holds people rather than pairs.
 

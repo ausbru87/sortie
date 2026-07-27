@@ -14,6 +14,7 @@ const TAG_VISIBLE_CAP = 10;
 let VOCAB = { tags: [] };  // tag vocabulary available to the current project
 let PEOPLE = [];           // assignee roster
 let editingOwners = [];    // assignees selected in the open task dialog
+let SETTINGS = null;       // appearance settings, as returned by GET /settings
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs, ...kids) => {
@@ -1089,10 +1090,63 @@ function wire() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Appearance: accent colour and the classification banner
+//
+// Server-held, because both are statements about the deployment rather than a
+// per-person preference -- if this instance is marked CUI, it is marked CUI on
+// every screen that opens it, not just the one that set it.
+//
+// The applied values are also mirrored into localStorage and replayed by the
+// bootstrap in index.html, so a returning browser paints the right accent and
+// the banner immediately instead of flashing an unmarked page first. The cache
+// is a head start, never the source of truth: this reconciles it against the
+// server on every load.
+// ---------------------------------------------------------------------------
+
+const ACCENT_PRESETS = ['#7511e2', '#2f6feb', '#0d9488', '#b45309', '#be123c', '#64748b'];
+
+function applySettings(payload) {
+  SETTINGS = payload;
+  const root = document.documentElement;
+  const { accent, classification } = payload.resolved;
+
+  if (accent && accent !== payload.defaults.accent) {
+    root.style.setProperty('--accent', accent);
+    // The attribute is what switches on the derived hover/soft mixes in CSS,
+    // so the stock palette keeps its hand-tuned values untouched.
+    root.setAttribute('data-accent', '');
+  } else {
+    root.style.removeProperty('--accent');
+    root.removeAttribute('data-accent');
+  }
+
+  const bar = $('#classBanner');
+  const on = payload.settings.classification.enabled;
+  document.body.classList.toggle('hasClassBanner', on);
+  bar.textContent = on ? classification.banner : '';
+  bar.style.setProperty('--class-bg', classification.color);
+  bar.style.setProperty('--class-fg', classification.text);
+
+  try { localStorage.setItem('tracker.settings', JSON.stringify(payload)); } catch { /* private mode */ }
+}
+
+async function loadSettings() {
+  try {
+    applySettings(await api('GET', 'settings'));
+  } catch (err) {
+    // An appearance preference is not worth blocking the app over, but a
+    // banner that silently fails to appear is worth saying out loud.
+    console.warn('settings unavailable, using defaults:', err.message);
+  }
+}
+
 async function init() {
   wire();
   wireRouter();
   wireAdmin();
+  wireAppearance();
+  await loadSettings();
   await loadProjects();
   renderProjectCards();
   renderCloneOptions();
@@ -1755,6 +1809,8 @@ async function renderAdmin() {
     adminSlug = CURRENT_SLUG || (PROJECTS.find((p) => !p.archived) || PROJECTS[0] || {}).slug || null;
   }
 
+  renderAppearance();
+
   const sel = $('#adminProject');
   sel.innerHTML = '';
   PROJECTS.forEach((p) => sel.append(el('option', { value: p.slug }, p.name)));
@@ -1788,11 +1844,98 @@ async function renderAdmin() {
     el('td', {}, p.name),
     el('td', { class: 'right adminNum' }, String(p.tasks)),
     adminActions([['Remove', () => {
-      if (confirm('Remove "' + p.name + '" from the roster?' +
-                  (p.tasks ? '\n\nThey hold ' + p.tasks + ' task(s), so this will be refused.' : ''))) {
-        adminDo(() => api('DELETE', 'people/' + encodeURIComponent(p.name)));
+      // Same shape as deleting a tag in use: say what it will do, then do it.
+      const n = p.tasks;
+      const msg = n
+        ? 'Remove "' + p.name + '" from the roster?\n\nThey are assigned to ' + n + ' task' +
+          (n === 1 ? '' : 's') + '. They will be unassigned from ' + (n === 1 ? 'it' : 'them') +
+          ' and then removed.\n\nAnyone sharing those tasks stays assigned, and no task is deleted.'
+        : 'Remove "' + p.name + '" from the roster?\n\nThey hold no tasks.';
+      if (confirm(msg)) {
+        adminDo(() => api('DELETE', 'people/' + encodeURIComponent(p.name) +
+                                    (n ? '?force=true' : '')));
       }
     }, true]]))));
+}
+
+/** Paint the Appearance controls from SETTINGS. */
+function renderAppearance() {
+  if (!SETTINGS) return;
+  const { accent } = SETTINGS.settings;
+  const c = SETTINGS.settings.classification;
+
+  $('#setAccent').value = accent;
+  $('#accentHex').textContent = accent;
+  $('#accentReset').classList.toggle('hidden', accent === SETTINGS.defaults.accent);
+
+  const box = $('#accentSwatches');
+  box.innerHTML = '';
+  ACCENT_PRESETS.forEach((hex) => {
+    const b = el('button', {
+      type: 'button',
+      class: 'swatch' + (hex === accent ? ' active' : ''),
+      style: 'background:' + hex,
+      title: hex === SETTINGS.defaults.accent ? hex + ' (default)' : hex,
+      'aria-label': 'Use accent ' + hex,
+    });
+    b.onclick = () => saveSettings({ accent: hex });
+    box.append(b);
+  });
+
+  const lvl = $('#setClassLevel');
+  lvl.innerHTML = '';
+  SETTINGS.levels.forEach((l) => lvl.append(el('option', { value: l.id }, l.label)));
+  lvl.value = c.level;
+  $('#setClassOn').checked = c.enabled;
+  $('#setClassCaveat').value = c.caveat;
+
+  const pv = $('#classPreview');
+  pv.className = 'classPreview' + (c.enabled ? '' : ' off');
+  if (c.enabled) {
+    pv.textContent = SETTINGS.resolved.classification.banner;
+    pv.style.background = SETTINGS.resolved.classification.color;
+    pv.style.color = SETTINGS.resolved.classification.text;
+  } else {
+    pv.textContent = 'Off — no marking is shown.';
+    pv.style.background = '';
+    pv.style.color = '';
+  }
+}
+
+async function saveSettings(patch) {
+  try {
+    applySettings(await api('PATCH', 'settings', patch));
+    renderAppearance();
+  } catch (err) {
+    alert(err.message);
+    renderAppearance();   // snap the controls back to what the server kept
+  }
+}
+
+function wireAppearance() {
+  // "change", not "input": a colour picker fires continuously while the
+  // cursor is dragged, and each one would be a write.
+  $('#setAccent').addEventListener('change', (e) => saveSettings({ accent: e.target.value }));
+  // Live locally while dragging, so the whole page previews the colour.
+  $('#setAccent').addEventListener('input', (e) => {
+    document.documentElement.style.setProperty('--accent', e.target.value);
+    document.documentElement.setAttribute('data-accent', '');
+    $('#accentHex').textContent = e.target.value;
+  });
+  $('#accentReset').addEventListener('click', () => saveSettings({ accent: '' }));
+
+  $('#setClassOn').addEventListener('change', (e) =>
+    saveSettings({ classification: { enabled: e.target.checked } }));
+  $('#setClassLevel').addEventListener('change', (e) =>
+    saveSettings({ classification: { level: e.target.value } }));
+  const caveat = $('#setClassCaveat');
+  const saveCaveat = () => {
+    if (!SETTINGS) return;
+    if (caveat.value.trim().toUpperCase() === SETTINGS.settings.classification.caveat) return;
+    saveSettings({ classification: { caveat: caveat.value } });
+  };
+  caveat.addEventListener('blur', saveCaveat);
+  caveat.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); caveat.blur(); } });
 }
 
 function wireAdmin() {

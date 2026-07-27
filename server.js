@@ -39,6 +39,7 @@ const EXPORTS_DIR = process.env.EXPORTS_DIR ? path.resolve(process.env.EXPORTS_D
 const REGISTRY_FILE = path.join(DATA_DIR, 'registry.json');
 const GLOBAL_TAGS_FILE = path.join(DATA_DIR, 'tags.json');
 const PEOPLE_FILE = path.join(DATA_DIR, 'people.json');
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const LEGACY_DATA_FILE = path.join(DATA_DIR, 'project.json'); // pre-multi-project, read once
 const OPENAPI_FILE = path.join(ROOT, 'openapi.yaml');
 
@@ -98,6 +99,34 @@ const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+/**
+ * Classification banner levels.
+ *
+ * There is no universally mandated hex value for a classification marking --
+ * these are the colours in common use, not an authority. That is also why the
+ * banner always renders the written label: the words are the marking, the
+ * colour is only a fast visual cue. The list is closed for the same reason a
+ * free-text banner would be worse than useless: a marking nobody else
+ * recognises is not a marking.
+ *
+ * `text` is the foreground to use on that background. It is stored rather than
+ * derived in CSS because the answer is not uniform -- white fails badly on the
+ * TOP SECRET orange (2.3:1) where black clears 9:1, while every other level
+ * needs white. Shipping it as data keeps the readable choice with the colour.
+ */
+const CLASSIFICATION_LEVELS = [
+  { id: 'unclassified', label: 'UNCLASSIFIED', color: '#008000', text: '#ffffff' },
+  { id: 'cui',          label: 'CUI',          color: '#6f2c91', text: '#ffffff' },
+  { id: 'confidential', label: 'CONFIDENTIAL', color: '#005ea8', text: '#ffffff' },
+  { id: 'secret',       label: 'SECRET',       color: '#c8102e', text: '#ffffff' },
+  { id: 'top-secret',   label: 'TOP SECRET',   color: '#ff8c00', text: '#000000' },
+];
+const DEFAULT_ACCENT = '#7511e2';
+const MAX_CAVEAT = 60;
+// Caveats are marking syntax, not prose: SCI controls, dissemination controls,
+// releasability. Letters, digits and the separators those use.
+const CAVEAT_RE = /^[A-Z0-9][A-Z0-9 /,()._-]*$/;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -790,6 +819,111 @@ function canonicalOwner(value) {
   if (unknown.length) return { unknown };
   out.sort((a, b) => a.localeCompare(b));
   return { value: out.join(OWNER_SEP) };
+}
+
+/**
+ * Appearance settings: the accent colour and the classification banner.
+ *
+ * A single small document rather than a key/value table -- there are two
+ * settings, both global, and a whole-document read-modify-write under one lock
+ * is simpler to reason about than partial updates to a store.
+ *
+ * Missing or unreadable falls back to defaults rather than throwing. An
+ * appearance preference is not worth failing a request over, and the banner is
+ * off by default, so a corrupt file cannot silently *hide* a marking that was
+ * previously on -- it drops to "no claim made", which is the honest failure.
+ */
+function defaultSettings() {
+  return { accent: DEFAULT_ACCENT, classification: { enabled: false, level: 'unclassified', caveat: '' } };
+}
+
+function loadSettings() {
+  const out = defaultSettings();
+  if (!fs.existsSync(SETTINGS_FILE)) return out;
+  let raw;
+  try { raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch { return out; }
+  if (!raw || typeof raw !== 'object') return out;
+  if (typeof raw.accent === 'string' && COLOR_RE.test(raw.accent)) out.accent = raw.accent.toLowerCase();
+  const c = raw.classification;
+  if (c && typeof c === 'object') {
+    out.classification.enabled = c.enabled === true;
+    if (CLASSIFICATION_LEVELS.some((l) => l.id === c.level)) out.classification.level = c.level;
+    if (typeof c.caveat === 'string') out.classification.caveat = c.caveat.slice(0, MAX_CAVEAT);
+  }
+  return out;
+}
+
+function saveSettings(settings) {
+  writeFileAtomic(SETTINGS_FILE, JSON.stringify(settings, null, 2) + '\n');
+}
+
+/** The banner as it should read: the label, plus any caveat after "//". */
+function classificationBanner(c) {
+  const level = CLASSIFICATION_LEVELS.find((l) => l.id === c.level) || CLASSIFICATION_LEVELS[0];
+  return {
+    ...level,
+    caveat: c.caveat,
+    banner: c.caveat ? level.label + '//' + c.caveat : level.label,
+  };
+}
+
+function settingsPayload() {
+  const settings = loadSettings();
+  return {
+    settings,
+    resolved: { accent: settings.accent, classification: classificationBanner(settings.classification) },
+    levels: CLASSIFICATION_LEVELS,
+    defaults: defaultSettings(),
+  };
+}
+
+// GET /api/v1/settings
+async function getSettings(req, res) {
+  sendJson(res, 200, settingsPayload());
+}
+
+// PATCH /api/v1/settings
+async function updateSettings(req, res) {
+  const body = await readBody(req);
+  const errs = new FieldErrors();
+  const next = loadSettings();
+
+  if (body.accent !== undefined) {
+    const v = String(body.accent == null ? '' : body.accent).trim();
+    // Empty means "back to the default" -- otherwise the only way to undo a
+    // custom accent would be to know the original hex by heart.
+    if (!v) next.accent = DEFAULT_ACCENT;
+    else if (!COLOR_RE.test(v)) errs.add('accent', 'must be a hex colour like "#7511e2", or "" to reset');
+    else next.accent = v.toLowerCase();
+  }
+
+  if (body.classification !== undefined) {
+    const c = body.classification;
+    if (!c || typeof c !== 'object' || Array.isArray(c)) {
+      errs.add('classification', 'must be an object');
+    } else {
+      if (c.enabled !== undefined) {
+        if (typeof c.enabled !== 'boolean') errs.add('classification.enabled', 'must be a boolean');
+        else next.classification.enabled = c.enabled;
+      }
+      if (c.level !== undefined) {
+        if (!CLASSIFICATION_LEVELS.some((l) => l.id === c.level)) {
+          errs.add('classification.level', 'must be one of: ' + CLASSIFICATION_LEVELS.map((l) => l.id).join(', '));
+        } else next.classification.level = c.level;
+      }
+      if (c.caveat !== undefined) {
+        const v = String(c.caveat == null ? '' : c.caveat).trim().toUpperCase();
+        if (!v) next.classification.caveat = '';
+        else if (v.length > MAX_CAVEAT) errs.add('classification.caveat', 'must be at most ' + MAX_CAVEAT + ' characters');
+        else if (!CAVEAT_RE.test(v)) errs.add('classification.caveat', 'may contain only letters, digits, spaces and / , ( ) . _ -');
+        else next.classification.caveat = v;
+      }
+    }
+  }
+  errs.throwIfAny();
+
+  await withLock('::settings', async () => { saveSettings(next); });
+  sendJson(res, 200, settingsPayload());
 }
 
 function loadRegistry() {
@@ -2292,6 +2426,7 @@ async function getMeta(req, res) {
     riskImpacts: RISK_IMPACTS,
     riskStatuses: RISK_STATUSES,
     groupStatuses: GROUP_STATUSES,
+    classificationLevels: CLASSIFICATION_LEVELS.map((l) => l.id),
     people: loadPeople().map((p) => p.name),
     limits: { maxBodyBytes: MAX_BODY_BYTES, maxTagsPerTask: MAX_TAGS_PER_TASK },
   });
@@ -2306,6 +2441,7 @@ const COLLECTION_NAMES = Object.keys(COLLECTIONS).join('|');
 const ROUTES = [
   { re: /^\/meta$/,                                  GET: getMeta },
   { re: /^\/overview$/,                              GET: getOverview },
+  { re: /^\/settings$/,                              GET: getSettings, PATCH: updateSettings },
   { re: /^\/people$/,                                GET: listPeople, POST: createPerson },
   { re: /^\/people\/([^/]+)$/,                        params: ['name'], DELETE: deletePerson },
   { re: /^\/tags$/,                                  GET: listGlobalTags, POST: createGlobalTag },

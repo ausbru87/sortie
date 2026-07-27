@@ -32,6 +32,37 @@
       var saved = localStorage.getItem('tracker.theme');
       var theme = saved || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
       document.documentElement.setAttribute('data-theme', theme);
+
+      // Replay the last known appearance settings before first paint. app.js
+      // re-fetches them and reconciles, so this is only a head start -- but
+      // without it a marked instance would paint one unmarked frame on every
+      // load, which is the one frame that must not exist.
+      //
+      // The very first visit in a new browser has nothing cached and will
+      // still show that frame. The banner is a visual aid, not access
+      // control; treat it as such.
+      try {
+        var s = JSON.parse(localStorage.getItem('tracker.settings') || 'null');
+        if (s && s.resolved) {
+          if (s.resolved.accent && s.defaults && s.resolved.accent !== s.defaults.accent) {
+            document.documentElement.style.setProperty('--accent', s.resolved.accent);
+            document.documentElement.setAttribute('data-accent', '');
+          }
+          if (s.settings && s.settings.classification && s.settings.classification.enabled) {
+            // <body> does not exist yet -- this runs in <head> -- so wait
+            // for the parser. Still ahead of first paint, which the
+            // render-blocking stylesheet holds until after this fires.
+            document.addEventListener('DOMContentLoaded', function () {
+              var b = document.getElementById('classBanner');
+              if (!b) return;
+              document.body.classList.add('hasClassBanner');
+              b.textContent = s.resolved.classification.banner;
+              b.style.setProperty('--class-bg', s.resolved.classification.color);
+              b.style.setProperty('--class-fg', s.resolved.classification.text);
+            });
+          }
+        }
+      } catch (e) { /* cache unreadable: app.js will fetch the real thing */ }
     })();
   </script>
   <script>
@@ -47,6 +78,11 @@
 </head>
 <body>
   <header>
+    <!-- Classification marking. Empty and hidden unless switched on in
+         Admin > Appearance. role="status" so it is announced rather than
+         being a purely visual cue, and the label is always written out --
+         the colour on its own is not authoritative. -->
+    <div class="classBanner" id="classBanner" role="status"></div>
     <div class="headerRow">
       <!-- The glyph is the way home, so it is a real link: middle-click and
            "open in new tab" work, and the router intercepts the plain click. -->
@@ -117,10 +153,47 @@
       <div class="homeHead">
         <div>
           <p class="eyebrow">Administration</p>
-          <h2 class="homeTitle">Vocabulary</h2>
-          <p class="homeSub muted">Tags and assignees. Anything still in use cannot be deleted &mdash; the count tells you what is safe.</p>
+          <h2 class="homeTitle">Settings</h2>
+          <p class="homeSub muted">Appearance, tags and assignees. Deleting something still in use asks first and tells you exactly what it is attached to.</p>
         </div>
       </div>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Appearance</h2>
+          <span class="attnCount">applies to everyone</span>
+        </div>
+
+        <div class="settingRow">
+          <div class="settingLabel">
+            <label for="setAccent">Accent colour</label>
+            <p class="muted settingHelp">Buttons, links, tags and the mark. Stored on the server, so everyone sees the same one.</p>
+          </div>
+          <div class="settingControl">
+            <div class="swatches" id="accentSwatches"></div>
+            <input type="color" id="setAccent" aria-label="Custom accent colour" />
+            <code class="hexOut" id="accentHex"></code>
+            <button type="button" class="linkish" id="accentReset">Reset</button>
+          </div>
+        </div>
+
+        <div class="settingRow">
+          <div class="settingLabel">
+            <label for="setClassOn">Classification banner</label>
+            <p class="muted settingHelp">A marking strip across the top of every page. The written label is the marking &mdash; the colour is only a fast cue, and carries no authority on its own.</p>
+          </div>
+          <div class="settingControl">
+            <label class="checkRow"><input type="checkbox" id="setClassOn" /> Show banner</label>
+            <select id="setClassLevel" aria-label="Classification level"></select>
+            <input type="text" id="setClassCaveat" placeholder="Caveat, e.g. NOFORN" maxlength="60" aria-label="Caveat" />
+          </div>
+        </div>
+
+        <div class="settingRow">
+          <div class="settingLabel"><span class="settingStatic">Preview</span></div>
+          <div class="settingControl"><div class="classPreview" id="classPreview"></div></div>
+        </div>
+      </section>
 
       <section class="section">
         <div class="section-head">

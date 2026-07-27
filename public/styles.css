@@ -43,6 +43,15 @@
   --low: #a19cc8;
 }
 
+/* A custom accent only supplies the base hue; its hover and "soft" relatives
+   are mixed from it here rather than computed in JS, so flipping theme
+   re-derives them for free. The default palette keeps its hand-tuned values --
+   this block only engages once someone picks their own colour. */
+:root[data-accent] {
+  --accent-hover: color-mix(in srgb, var(--accent) 72%, white);
+  --accent-soft: color-mix(in srgb, var(--accent) 55%, white);
+}
+
 /* Light mode: white / near-white surfaces with near-black ink. The accent
    hue is unchanged across modes; the "soft" accent shifts darker so it stays
    legible on a white surface. */
@@ -73,6 +82,13 @@
   --low: #4a408f;
 }
 
+/* On light surfaces the mix goes toward black instead: a colour lightened
+   against white loses contrast against the page rather than gaining it. */
+:root[data-theme="light"][data-accent] {
+  --accent-hover: color-mix(in srgb, var(--accent) 78%, black);
+  --accent-soft: var(--accent);
+}
+
 * { box-sizing: border-box; }
 
 body {
@@ -83,6 +99,36 @@ body {
   line-height: 1.45;
   transition: background-color .15s ease, color .15s ease;
 }
+
+/* --- classification banner ------------------------------------------
+   A marking, not decoration: it renders the written label because the
+   colour alone carries no authority, and it lives inside the sticky
+   header so it cannot be scrolled out of view. Full-bleed via negative
+   margins that cancel the header's own padding. */
+.classBanner {
+  display: none;
+  /* Cancel the header's padding exactly, including the landscape-notch
+     growth further down the file, so the strip reaches both edges. */
+  margin: -18px calc(-1 * max(28px, env(safe-area-inset-right))) 14px
+                calc(-1 * max(28px, env(safe-area-inset-left)));
+  padding: 3px 12px;
+  /* Fixed line-height, so the strip is a known 20px tall and the mobile
+     rule below can reserve exactly that much. */
+  line-height: 14px;
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .14em;
+  text-align: center;
+  text-transform: uppercase;
+  /* Set from the level by JS; the fallbacks matter only if that never runs. */
+  background: var(--class-bg, #008000);
+  color: var(--class-fg, #fff);
+}
+body.hasClassBanner .classBanner { display: block; }
+/* The banner takes over the header's top padding, and its status-bar duty. */
+body.hasClassBanner header { padding-top: 0; }
+body.hasClassBanner .classBanner { padding-top: max(3px, env(safe-area-inset-top)); }
 
 header {
   padding: 18px 28px;
@@ -313,7 +359,7 @@ dialog::backdrop { background: var(--backdrop); }
 
 /* Tags */
 .tagWrap { display: flex; flex-wrap: wrap; gap: 4px; }
-.tag { display: inline-block; background: rgba(117,17,226,.16); color: var(--accent-soft); border: 1px solid rgba(117,17,226,.4); border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; font-family: "JetBrains Mono", "Geist Mono", monospace; }
+.tag { display: inline-block; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; font-family: "JetBrains Mono", "Geist Mono", monospace; }
 .hint { color: var(--muted); font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 11px; }
 
 /* Subtask progress badge on rows/cards */
@@ -323,7 +369,7 @@ dialog::backdrop { background: var(--backdrop); }
 .board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 6px; }
 @media (max-width: 900px) { .board { grid-template-columns: 1fr; } }
 .boardCol { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; min-height: 120px; }
-.boardCol.dragover { border-color: var(--accent-soft); background: rgba(117,17,226,.08); }
+.boardCol.dragover { border-color: var(--accent-soft); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .boardColHead { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 4px 4px 10px; font-family: "JetBrains Mono", "Geist Mono", monospace; }
 .boardColCount { margin-left: auto; background: var(--panel-2); border-radius: 999px; padding: 1px 8px; font-size: 11px; }
 .boardColBody { display: flex; flex-direction: column; gap: 8px; min-height: 40px; }
@@ -673,6 +719,14 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
   #subtitle { display: none; }
 
   header { padding-top: 12px; padding-bottom: 12px; position: static; }
+  /* The header stops being sticky here to save vertical space, so a banner
+     riding inside it would scroll away -- which is exactly what a marking
+     must not do. Lift it out into a fixed strip and reserve its height. */
+  body.hasClassBanner .classBanner {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 50; margin: 0;
+  }
+  body.hasClassBanner { padding-top: calc(20px + env(safe-area-inset-top)); }
+  body.hasClassBanner header { padding-top: 12px; }
   header h1 { font-size: 17px; }
   .headerRow { gap: 10px; }
   .headerControls { width: 100%; justify-content: space-between; }
@@ -740,6 +794,68 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
 @media (display-mode: standalone) {
   header { padding-top: max(12px, env(safe-area-inset-top)); }
   body { overscroll-behavior-y: none; }  /* no rubber-band on the whole app */
+}
+
+/* --- admin: appearance ----------------------------------------------
+   Label on the left, controls on the right, collapsing to stacked rows
+   on narrow screens. Deliberately not a form: every control commits on
+   change, so there is no Save button to forget to press. */
+.settingRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 10px 24px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  align-items: start;
+}
+.settingRow:first-of-type { border-top: none; }
+.settingLabel label, .settingStatic { font-weight: 600; font-size: 14px; }
+.settingHelp { margin: 4px 0 0; font-size: 12px; line-height: 1.5; }
+.settingControl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* There is no global input style in this sheet -- each context sets its own,
+   and without this the caveat box renders as a stock white browser input on a
+   dark page. Same treatment as .adminAdd input. */
+.settingControl select, .settingControl input[type=text] {
+  min-width: 0;
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--ink);
+  border-radius: var(--r-control); padding: 6px 9px; font-size: 13px; font-family: inherit;
+}
+.settingControl select:focus, .settingControl input[type=text]:focus {
+  outline: none; border-color: var(--accent-soft);
+}
+/* Capped, or it stretches the whole row on a wide screen for a value that is
+   rarely more than a word. */
+#setClassCaveat { flex: 1 1 160px; max-width: 260px; text-transform: uppercase; }
+
+.swatches { display: flex; gap: 6px; }
+.swatch {
+  width: 24px; height: 24px; padding: 0; border-radius: var(--r-control);
+  border: 1px solid var(--line); cursor: pointer;
+}
+/* The ring is drawn outside the button so selection does not shift the row. */
+.swatch.active { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--ink); }
+.swatch:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+
+input[type=color] {
+  width: 34px; height: 26px; padding: 2px; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-control);
+}
+.hexOut { font-size: 12px; color: var(--muted); font-family: "JetBrains Mono", "Geist Mono", monospace; }
+.checkRow { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.checkRow input { accent-color: var(--accent); }
+
+/* The preview is the banner itself, at the size it will render. */
+.classPreview {
+  flex: 1 1 100%;
+  padding: 3px 12px; line-height: 14px;
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 11px; font-weight: 600; letter-spacing: .14em;
+  text-align: center; text-transform: uppercase;
+}
+.classPreview.off { background: none; color: var(--muted); border: 1px dashed var(--line); letter-spacing: 0; text-transform: none; }
+
+@media (max-width: 720px) {
+  .settingRow { grid-template-columns: 1fr; gap: 8px; }
 }
 
 /* --- subtasks -------------------------------------------------------

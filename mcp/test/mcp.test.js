@@ -127,12 +127,13 @@ describe('mcp server against a live tracker', () => {
     const names = tools.map((t) => t.name).sort();
     const expected = [
       'complete_group',
+      'get_settings',
       'create_milestone', 'create_person', 'create_project', 'create_risk', 'create_tag', 'create_task', 'create_workstream',
       'delete_milestone', 'delete_person', 'delete_project', 'delete_risk', 'delete_tag', 'delete_task', 'delete_workstream',
       'export_project', 'get_overview', 'get_project', 'get_project_state', 'get_task',
       'list_milestones', 'list_people', 'list_projects', 'list_risks', 'list_tags', 'list_tasks', 'list_workstreams',
       'move_task',
-      'update_milestone', 'update_project', 'update_risk', 'update_tag', 'update_task', 'update_workstream',
+      'update_milestone', 'update_project', 'update_risk', 'update_settings', 'update_tag', 'update_task', 'update_workstream',
     ].sort();
     assert.deepEqual(names, expected);
 
@@ -383,6 +384,16 @@ describe('mcp server against a live tracker', () => {
     assert.deepEqual(r.stillOpen, []);
     assert.equal(jsonOf(await client.callTool({
       name: 'get_task', arguments: { slug: 'mcp-seed', task_id: t.id } })).status, 'done');
+  });
+
+  test('update_settings sets a banner and get_settings reads it back', async () => {
+    const r = jsonOf(await client.callTool({
+      name: 'update_settings',
+      arguments: { classification_enabled: true, classification_level: 'cui', classification_caveat: 'nofora' } }));
+    assert.equal(r.resolved.classification.banner, 'CUI//NOFORA');
+    const g = jsonOf(await client.callTool({ name: 'get_settings', arguments: {} }));
+    assert.equal(g.settings.classification.level, 'cui');
+    assert.equal(g.settings.classification.enabled, true);
   });
 
   test('list_tags without a slug returns the global vocabulary', async () => {

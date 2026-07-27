@@ -309,6 +309,35 @@ server.registerTool('delete_task', {
   return asText({ deleted: task_id });
 }));
 
+server.registerTool('get_settings', {
+  title: 'Read the appearance settings',
+  description: 'The instance-wide accent colour and classification banner, plus the levels available. Worth checking before quoting anything from this tracker: if a banner is set, that is the marking the data carries.',
+  inputSchema: {},
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+}, handler(async () => asText((await client.get('/settings')).data)));
+
+server.registerTool('update_settings', {
+  title: 'Change the appearance settings',
+  description: 'Set the accent colour or the classification banner. Both apply to everyone using this instance, not just one browser. Only the fields you pass change.',
+  inputSchema: {
+    accent: z.string().optional().describe('Hex colour like "#7511e2". Pass "" to reset to the default.'),
+    classification_enabled: z.boolean().optional().describe('Show or hide the banner.'),
+    classification_level: z.enum(['unclassified', 'cui', 'confidential', 'secret', 'top-secret']).optional(),
+    classification_caveat: z.string().optional()
+      .describe('Appended after "//", e.g. NOFORN. Upper-cased. Pass "" to clear.'),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+}, handler(async (a) => {
+  const classification = defined({
+    enabled: a.classification_enabled,
+    level: a.classification_level,
+    caveat: a.classification_caveat,
+  });
+  const patch = defined({ accent: a.accent });
+  if (Object.keys(classification).length) patch.classification = classification;
+  return asText((await client.patch('/settings', patch)).data);
+}));
+
 server.registerTool('list_people', {
   title: 'List assignees',
   description: 'The assignee roster with how many tasks each holds. Assignees are a CLOSED roster: a task\'s owner must be one of these names, or several joined with " + ". Check here before setting an owner.',

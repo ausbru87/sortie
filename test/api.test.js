@@ -1836,3 +1836,94 @@ describe('CORS', () => {
     }
   });
 });
+
+describe('appearance settings', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  // ---------------------------------------------------------------------------
+  // Appearance settings
+  // ---------------------------------------------------------------------------
+
+  test('settings: default to the stock accent and no marking', async () => {
+    const { status, body } = await s.api('GET', '/settings');
+    assert.equal(status, 200);
+    assert.equal(body.settings.accent, '#7511e2');
+    assert.equal(body.settings.classification.enabled, false);
+    assert.equal(body.resolved.accent, '#7511e2');
+    assert.ok(body.levels.some((l) => l.id === 'top-secret'));
+    // The banner text is always the written label, never colour alone.
+    assert.equal(body.resolved.classification.banner, 'UNCLASSIFIED');
+  });
+
+  test('settings: every level ships a foreground that is actually readable', async () => {
+    const { body } = await s.api('GET', '/settings');
+    const lum = (hex) => {
+      const ch = [1, 3, 5].map((i) => {
+        const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+        return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+    };
+    for (const l of body.levels) {
+      const [a, b] = [lum(l.color), lum(l.text)].sort((x, y) => y - x);
+      const ratio = (a + 0.05) / (b + 0.05);
+      assert.ok(ratio >= 4.5, `${l.id}: ${l.text} on ${l.color} is only ${ratio.toFixed(2)}:1`);
+    }
+  });
+
+  test('settings: accent round-trips, and "" resets it', async () => {
+    let r = await s.api('PATCH', '/settings', { accent: '#2F6FEB' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.settings.accent, '#2f6feb');   // normalised to lower case
+    assert.equal((await s.api('GET', '/settings')).body.settings.accent, '#2f6feb');
+    r = await s.api('PATCH', '/settings', { accent: '' });
+    assert.equal(r.body.settings.accent, '#7511e2');
+  });
+
+  test('settings: a bad accent is refused and changes nothing', async () => {
+    const r = await s.api('PATCH', '/settings', { accent: 'rebeccapurple' });
+    assert.equal(r.status, 422);
+    assert.equal(r.body.error.details[0].field, 'accent');
+    assert.equal((await s.api('GET', '/settings')).body.settings.accent, '#7511e2');
+  });
+
+  test('settings: a caveat is upper-cased and joined to the label with //', async () => {
+    const r = await s.api('PATCH', '/settings', {
+      classification: { enabled: true, level: 'secret', caveat: 'noforn' },
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.settings.classification.caveat, 'NOFORN');
+    assert.equal(r.body.resolved.classification.banner, 'SECRET//NOFORN');
+    assert.equal(r.body.resolved.classification.color, '#c8102e');
+  });
+
+  test('settings: patching one field leaves the others alone', async () => {
+    const r = await s.api('PATCH', '/settings', { classification: { level: 'cui' } });
+    assert.equal(r.body.settings.classification.enabled, true);   // still on
+    assert.equal(r.body.settings.classification.caveat, 'NOFORN'); // still set
+    assert.equal(r.body.resolved.classification.banner, 'CUI//NOFORN');
+  });
+
+  test('settings: an unknown level is refused, and names the ones that exist', async () => {
+    const r = await s.api('PATCH', '/settings', { classification: { level: 'burn-before-reading' } });
+    assert.equal(r.status, 422);
+    assert.match(r.body.error.details[0].message, /top-secret/);
+  });
+
+  test('settings: a caveat cannot smuggle markup or newlines into the banner', async () => {
+    for (const caveat of ['<script>x</script>', 'LINE1\nLINE2']) {
+      const r = await s.api('PATCH', '/settings', { classification: { caveat } });
+      assert.equal(r.status, 422, JSON.stringify(caveat));
+    }
+  });
+
+  test('settings: clearing the caveat leaves the bare label', async () => {
+    const r = await s.api('PATCH', '/settings', {
+      classification: { enabled: false, level: 'unclassified', caveat: '' },
+    });
+    assert.equal(r.body.resolved.classification.banner, 'UNCLASSIFIED');
+    assert.equal(r.body.settings.classification.enabled, false);
+  });
+});

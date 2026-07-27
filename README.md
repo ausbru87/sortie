@@ -81,6 +81,7 @@ Everything lives under **`/api/v1`**. The full reference is
 | `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
 | `GET` | `/api/v1/overview` | Cross-project rollup: totals, per-project counts, what needs attention. |
 | `GET/POST` | `/api/v1/tags` | Global tag vocabulary / register one. |
+| `GET/PATCH` | `/api/v1/settings` | Accent colour and classification banner. |
 | `GET/POST` | `/api/v1/people` | Assignee roster / register someone. |
 | `GET/POST` | `/api/v1/projects` | List (with stats) / create. |
 | `GET/PATCH/DELETE` | `/api/v1/projects/:slug` | Registry entry; rename/recolour/archive; delete. |
