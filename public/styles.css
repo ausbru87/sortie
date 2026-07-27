@@ -1,0 +1,346 @@
+/* ================================================================
+   Coder brand tokens
+   Source: Coder Brand Design System (coder.com/brand)
+   Palette: near-black ink + electric purple accent family.
+   Product UI typeface: Geist / Geist Mono (loaded via Google Fonts).
+   ================================================================ */
+:root {
+  /* Core surfaces (brand: --coder-ink, --coder-ink-soft) */
+  --bg: #090b0b;
+  --panel: #17161a;
+  --panel-2: #201f26;
+  --ink: #ffffff;
+  --muted: rgba(255, 255, 255, 0.62);
+  --line: rgba(255, 255, 255, 0.14);
+  --hover-tint: rgba(255, 255, 255, 0.06);
+  --code-bg: rgba(255, 255, 255, 0.08);
+  --backdrop: rgba(0, 0, 0, 0.6);
+
+  /* Brand accent family */
+  --accent: #7511e2;       /* coder-purple-600, primary CTA */
+  --accent-hover: #9747ff; /* coder-purple-500 */
+  --accent-soft: #bc7cff;  /* coder-purple-400, text-on-dark accent */
+
+  /* Semantic status colors, mapped to brand accents */
+  --todo: #a19cc8;         /* purple-300, muted lavender */
+  --in_progress: #4893fc;  /* brand blue */
+  --blocked: #ff8067;      /* brand coral */
+  --done: #66ffab;         /* brand green */
+  --high: #ff8067;
+  --medium: #4893fc;
+  --low: #a19cc8;
+}
+
+/* Light mode: brand light surfaces (white / gray-100 / gray-50) with
+   near-black ink text. Accent stays the same brand purple in both modes;
+   the "soft" accent shifts darker so it stays legible on a white surface. */
+:root[data-theme="light"] {
+  --bg: #f8f2f1;
+  --panel: #ffffff;
+  --panel-2: #ededed;
+  --ink: #090b0b;
+  --muted: rgba(9, 11, 11, 0.62);
+  --line: rgba(9, 11, 11, 0.14);
+  --hover-tint: rgba(9, 11, 11, 0.05);
+  --code-bg: rgba(9, 11, 11, 0.07);
+  --backdrop: rgba(9, 11, 11, 0.35);
+
+  --accent: #7511e2;
+  --accent-hover: #5c0ebb;
+  --accent-soft: #7511e2;
+
+  --todo: #4a408f;
+  --in_progress: #1d63c2;
+  --blocked: #a13000;
+  --done: #0e8a52;
+  --high: #a13000;
+  --medium: #1d63c2;
+  --low: #4a408f;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.45;
+  transition: background-color .15s ease, color .15s ease;
+}
+
+header {
+  padding: 18px 28px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 85%, black 15%), var(--bg));
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.brandRow { display: flex; align-items: center; gap: 14px; }
+.brandMark { width: 30px; height: 15px; color: var(--accent-soft); flex-shrink: 0; }
+
+.headerRow { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.headerControls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+.projectSwitch { display: flex; align-items: center; gap: 8px; }
+.projectSwitch select {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  max-width: 220px;
+}
+
+.projectCards { display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
+.projectCard { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.projectCard.current { border-color: var(--accent-soft); }
+.projectCardTop { display: flex; align-items: center; gap: 10px; }
+.projectCardTop input[type=text] {
+  flex: 1;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-family: inherit;
+}
+.projectCardTop input[type=text]:hover, .projectCardTop input[type=text]:focus {
+  background: var(--panel);
+  border-color: var(--line);
+  outline: none;
+}
+.projectCardTop input[type=color] {
+  width: 22px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; flex-shrink: 0;
+}
+.projectStats { margin-top: 6px; font-size: 12px; font-family: "Geist Mono", monospace; }
+.projectCardActions { display: flex; gap: 8px; margin-top: 10px; }
+.projectCardActions button { padding: 6px 12px; font-size: 12px; }
+.newProjectRow2 { grid-template-columns: auto 1fr; align-items: center; }
+
+.themeToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px;
+  flex-shrink: 0;
+}
+.themeToggle button {
+  appearance: none;
+  -webkit-appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.themeToggle button.active { background: var(--accent); color: white; }
+.themeToggle svg { width: 14px; height: 14px; }
+
+header h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+
+main { padding: 24px 28px; max-width: 1200px; margin: 0 auto; }
+
+.siteFooter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 28px 32px;
+  max-width: 1200px;
+  margin: 0 auto;
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+}
+.footerMark { width: 64px; height: auto; color: rgba(255, 255, 255, 0.55); }
+.footerLabel {
+  font-family: "Geist Mono", "IBM Plex Mono", monospace;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 14px;
+  margin-bottom: 26px;
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.card .big { font-size: 26px; font-weight: 700; font-family: "Geist Mono", monospace; }
+.card .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+
+.section { margin-bottom: 30px; }
+.section h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border-bottom: 1px solid var(--line); padding-bottom: 8px; font-family: "Geist Mono", monospace; font-weight: 500; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); }
+.section-head h2 { border-bottom: none; padding-bottom: 8px; }
+
+.viewToggle { display: flex; gap: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px; margin-bottom: 8px; }
+.viewBtn { background: transparent; border: none; color: var(--muted); padding: 6px 14px; border-radius: 6px; font-size: 13px; font-weight: 600; font-family: inherit; }
+.viewBtn.active { background: var(--accent); color: white; }
+
+.hidden { display: none !important; }
+
+.bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+.bar select, .bar input, .bar button, .bar textarea {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+}
+button { cursor: pointer; font-family: inherit; }
+
+/* Base reset so dialog/bar buttons don't fall back to native OS chrome. */
+button.primary, button.ghost {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 16px;
+  line-height: 1.2;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: white; font-weight: 600; }
+button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+button.primary:active { background: var(--accent); }
+button.ghost { background: transparent; border-color: var(--line); color: var(--muted); }
+button.ghost:hover { background: var(--hover-tint); color: var(--ink); border-color: rgba(128,128,128,.4); }
+button.danger { color: var(--blocked); }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; font-family: "Geist Mono", monospace; }
+tr:hover td { background: var(--hover-tint); }
+
+.pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; font-family: "Geist Mono", monospace; }
+.pill.status-todo { background: rgba(161,156,200,.18); color: var(--todo); }
+.pill.status-in_progress { background: rgba(72,147,252,.18); color: var(--in_progress); }
+.pill.status-blocked { background: rgba(255,128,103,.18); color: var(--blocked); }
+.pill.status-done { background: rgba(102,255,171,.18); color: var(--done); }
+.pill.status-cancelled { background: rgba(255,255,255,.08); color: var(--muted); text-decoration: line-through; }
+.pill.pri-high { background: rgba(255,128,103,.18); color: var(--high); }
+.pill.pri-medium { background: rgba(72,147,252,.18); color: var(--medium); }
+.pill.pri-low { background: rgba(161,156,200,.18); color: var(--low); }
+
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+@media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+
+dialog {
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0;
+  width: min(640px, 94vw);
+  max-height: 88vh;
+  overflow-y: auto;
+}
+dialog::backdrop { background: var(--backdrop); }
+.dlg-head { padding: 16px 20px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.dlg-body { padding: 18px 20px; display: grid; gap: 12px; }
+.dlg-foot { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 10px; }
+.field { display: grid; gap: 5px; }
+.field label { font-size: 12px; color: var(--muted); }
+.field input, .field select, .field textarea {
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--ink);
+  border-radius: 8px; padding: 9px 10px; font-size: 13px; width: 100%; font-family: inherit;
+}
+.field input:focus, .field select:focus, .field textarea:focus {
+  outline: none; border-color: var(--accent-soft);
+}
+.field.row2 { grid-template-columns: 1fr 1fr; display: grid; gap: 12px; }
+.muted { color: var(--muted); }
+.right { text-align: right; }
+.progress { height: 8px; background: var(--panel-2); border-radius: 999px; overflow: hidden; margin-top: 8px; }
+.progress > span { display: block; height: 100%; background: var(--done); }
+.ws-owner { color: var(--muted); font-size: 12px; }
+.linkish { color: var(--accent-soft); background: none; border: none; padding: 0; font-size: 13px; font-family: inherit; }
+
+/* Clickable task rows/cards */
+.clickableRow { cursor: pointer; }
+.taskTitle { font-weight: 500; }
+
+/* Tags */
+.tagWrap { display: flex; flex-wrap: wrap; gap: 4px; }
+.tag { display: inline-block; background: rgba(117,17,226,.16); color: var(--accent-soft); border: 1px solid rgba(117,17,226,.4); border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; font-family: "Geist Mono", monospace; }
+.hint { color: var(--muted); font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 11px; }
+
+/* Subtask progress badge on rows/cards */
+.subBadge { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; font-family: "Geist Mono", monospace; }
+
+/* Board / Kanban */
+.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 6px; }
+@media (max-width: 900px) { .board { grid-template-columns: 1fr; } }
+.boardCol { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; min-height: 120px; }
+.boardCol.dragover { border-color: var(--accent-soft); background: rgba(117,17,226,.08); }
+.boardColHead { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 4px 4px 10px; font-family: "Geist Mono", monospace; }
+.boardColCount { margin-left: auto; background: var(--panel-2); border-radius: 999px; padding: 1px 8px; font-size: 11px; }
+.boardColBody { display: flex; flex-direction: column; gap: 8px; min-height: 40px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.dot-todo { background: var(--todo); }
+.dot-in_progress { background: var(--in_progress); }
+.dot-blocked { background: var(--blocked); }
+.dot-done { background: var(--done); }
+.dot-cancelled { background: var(--muted); }
+
+/* Cancelled task rows/cards: subdued, strike-through title, reason visible. */
+.clickableRow.cancelled .taskTitle, .boardCard.cancelled .boardCardTitle { color: var(--muted); text-decoration: line-through; }
+.clickableRow.cancelled td { opacity: 0.75; }
+.cancelReason { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; font-style: italic; }
+
+.boardCard { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; cursor: grab; }
+.boardCard:hover { border-color: var(--accent-soft); }
+.boardCard.dragging { opacity: .5; }
+.boardCardTitle { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.boardCardMeta { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 11px; flex-wrap: wrap; }
+.boardCardMove { margin-top: 8px; width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 4px 6px; font-size: 11px; font-family: inherit; }
+
+/* Description write/preview tabs */
+.descHead { display: flex; align-items: baseline; justify-content: space-between; }
+.descTabs { display: flex; gap: 4px; }
+.tabBtn { background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); padding: 3px 10px; font-size: 11px; border-radius: 6px; font-family: inherit; }
+.tabBtn.active { color: var(--ink); border-color: var(--accent-soft); }
+.mdPreview { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-height: 90px; font-size: 13px; }
+.mdPreview h3, .mdPreview h4, .mdPreview h5, .mdPreview h6 { margin: 6px 0; }
+.mdPreview p { margin: 6px 0; }
+.mdPreview ul, .mdPreview ol { margin: 6px 0; padding-left: 20px; }
+.mdPreview code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 12px; font-family: "Geist Mono", monospace; }
+
+/* Subtasks editor */
+.subtaskList { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.subtaskRow { display: flex; align-items: center; gap: 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.subtaskRow input[type=checkbox] { flex: 0 0 auto; accent-color: var(--accent); }
+.subtaskText { flex: 1; font-size: 13px; }
+.subtaskText.done { text-decoration: line-through; color: var(--muted); }
+.subtaskEmpty { padding: 6px 2px; }
+.subtaskAdd { display: flex; gap: 8px; }
+.subtaskAdd input { flex: 1; background: var(--panel-2); border: 1px solid var(--line); color: var(--ink); border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit; }
+
+.field.row3 { grid-template-columns: 1fr 1fr 1fr; display: grid; gap: 12px; }

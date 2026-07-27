@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Project Tracker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="icon" type="image/svg+xml" href="/brand/logos/favicon.svg" />
+  <script>
+    // Set theme before first paint to avoid a flash of the wrong theme.
+    (function () {
+      var saved = localStorage.getItem('tracker.theme');
+      var theme = saved || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
+</head>
+<body>
+  <header>
+    <div class="headerRow">
+      <div class="brandRow">
+        <svg class="brandMark" viewBox="0 0 147 69" aria-hidden="true">
+          <path fill-rule="evenodd" clip-rule="evenodd" fill="currentColor" d="M42.1554 0C17.7497 0 0 13.1721 0 33.845C0 54.4264 18.4892 67.69 42.1554 67.69C65.8216 67.69 80.3357 56.0729 80.8903 38.9675L59.8126 38.5101C58.8882 47.8404 50.7067 53.6946 42.1554 53.6946C30.4148 53.6946 21.7248 46.1024 21.7248 33.845C21.7248 21.5876 30.4148 13.8582 42.1554 13.6295C50.7067 13.4465 59.0731 19.5752 59.6277 28.9055L80.7054 28.2652C80.2432 11.4341 66.5612 0 42.1554 0ZM91 2H146.468V66.0311H91V2Z" />
+        </svg>
+        <div>
+          <h1 id="title">Project Tracker</h1>
+          <p id="subtitle">Project management tracker <span id="updated" class="muted"></span></p>
+        </div>
+      </div>
+      <div class="headerControls">
+        <div class="projectSwitch">
+          <select id="projectSwitcher" title="Switch project"></select>
+          <button type="button" class="ghost" id="manageProjectsBtn">Projects</button>
+        </div>
+        <div class="themeToggle" id="themeToggle">
+          <button type="button" data-theme-choice="dark" title="Dark mode">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>
+            Dark
+          </button>
+          <button type="button" data-theme-choice="light" title="Light mode">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            Light
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="cards" id="cards"></section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>Tasks</h2>
+        <div class="viewToggle" id="viewToggle">
+          <button type="button" class="viewBtn active" data-view="list">List</button>
+          <button type="button" class="viewBtn" data-view="board">Board</button>
+        </div>
+      </div>
+      <div class="bar">
+        <select id="filterWs"><option value="">All workstreams</option></select>
+        <select id="filterStatus">
+          <option value="">All statuses</option>
+          <option value="todo">To do</option>
+          <option value="in_progress">In progress</option>
+          <option value="blocked">Blocked</option>
+          <option value="done">Done</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+        <select id="filterMilestone"><option value="">All milestones</option></select>
+        <select id="filterTag"><option value="">All tags</option></select>
+        <input id="search" type="search" placeholder="Search title/owner/tags/description" />
+        <button class="primary" id="addTask">+ Add task</button>
+      </div>
+
+      <div id="listView">
+        <table>
+          <thead>
+            <tr>
+              <th>Task</th><th>Tags</th><th>WS</th><th>Milestone</th><th>Owner</th>
+              <th>Due</th><th>Priority</th><th>Status</th><th class="right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="taskRows"></tbody>
+        </table>
+      </div>
+
+      <div id="boardView" class="board hidden"></div>
+    </section>
+
+    <div class="grid2">
+      <section class="section">
+        <h2>Workstreams</h2>
+        <table>
+          <thead><tr><th>#</th><th>Workstream</th><th>Owner</th><th class="right">Done</th></tr></thead>
+          <tbody id="wsRows"></tbody>
+        </table>
+      </section>
+
+      <section class="section">
+        <h2>Milestones</h2>
+        <table>
+          <thead><tr><th>#</th><th>Milestone</th><th>Target</th><th class="right">Done</th></tr></thead>
+          <tbody id="msRows"></tbody>
+        </table>
+      </section>
+    </div>
+
+    <section class="section">
+      <h2>Risks</h2>
+      <div class="bar">
+        <button class="primary" id="addRisk">+ Add risk</button>
+      </div>
+      <table>
+        <thead><tr><th>#</th><th>Risk</th><th>Impact</th><th>Mitigation</th><th>Status</th><th class="right">Actions</th></tr></thead>
+        <tbody id="riskRows"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <footer class="siteFooter">
+    <svg class="footerMark" viewBox="0 0 447 67.693" aria-hidden="true">
+      <path d="M 0 33.846 C 0 13.173 17.563 0 41.713 0 C 65.863 0 79.402 11.435 79.859 28.266 L 59.002 28.907 C 58.453 19.576 50.175 13.447 41.713 13.63 C 30.096 13.859 21.497 21.588 21.497 33.846 C 21.497 46.104 30.096 53.697 41.713 53.697 C 50.175 53.697 58.271 47.842 59.185 38.512 L 80.042 38.969 C 79.493 56.075 65.131 67.693 41.713 67.693 C 18.295 67.693 0 54.429 0 33.846 Z" fill="currentColor"/>
+      <path d="M 273.058 15.094 L 305.99 15.094 L 305.99 1.83 L 252.201 1.83 L 252.201 65.863 L 306.63 65.863 L 306.63 52.142 L 273.058 52.142 L 273.058 39.518 L 301.873 39.518 L 301.873 27.352 L 273.058 27.352 L 273.058 15.094 Z" fill="currentColor"/>
+      <path d="M 392.114 1.83 L 447 1.83 L 447 65.863 L 392.114 65.863 L 392.114 1.83 Z" fill="currentColor"/>
+      <path d="M 87.405 33.846 C 87.405 13.447 103.917 0 127.655 0 C 151.393 0 167.905 13.356 167.905 33.846 C 167.905 54.337 151.393 67.693 127.655 67.693 C 103.917 67.693 87.405 54.246 87.405 33.846 Z M 108.902 33.846 C 108.902 45.738 116.632 53.88 127.655 53.88 C 138.769 53.88 146.408 45.921 146.408 33.846 C 146.408 21.771 138.678 13.447 127.655 13.447 C 116.632 13.447 108.902 21.954 108.902 33.846 Z" fill="currentColor" fill-rule="evenodd"/>
+      <path d="M 175.268 65.863 L 175.268 1.83 L 201.796 1.83 C 227.501 1.83 244.79 13.813 244.79 33.846 C 244.79 53.88 227.501 65.863 201.796 65.863 L 175.268 65.863 Z M 196.308 53.056 L 200.882 53.056 C 214.42 53.056 223.476 46.104 223.476 33.846 C 223.476 21.589 214.42 14.545 200.882 14.545 L 196.308 14.545 L 196.308 53.056 Z" fill="currentColor" fill-rule="evenodd"/>
+      <path d="M 359.182 36.133 C 371.851 36.957 377.843 43.497 380.313 53.514 L 382.874 65.863 L 358.816 65.863 L 356.803 54.429 C 355.065 47.019 349.119 44.366 342.442 44.366 L 336.861 44.366 L 336.861 65.863 L 315.822 65.863 L 315.822 1.83 L 349.211 1.83 C 368.421 1.83 380.13 8.873 380.13 20.308 C 380.13 29.73 372.171 35.584 359.182 35.584 L 359.182 36.133 Z M 336.861 33.115 L 347.381 33.115 C 354.608 33.115 359.09 29.456 359.09 23.601 C 359.09 17.747 354.608 14.179 347.381 14.179 L 336.861 14.179 L 336.861 33.115 Z" fill="currentColor" fill-rule="evenodd"/>
+    </svg>
+    <span class="footerLabel">Internal tool · built on Coder</span>
+  </footer>
+
+  <dialog id="taskDlg">
+    <form method="dialog" id="taskForm">
+      <div class="dlg-head" id="taskDlgTitle">Add task</div>
+      <div class="dlg-body">
+        <div class="field"><label>Title</label><input name="title" required /></div>
+        <div class="field row2">
+          <div class="field"><label>Workstream</label><select name="workstream" id="taskWs"></select></div>
+          <div class="field"><label>Milestone</label><select name="milestone" id="taskMs"></select></div>
+        </div>
+        <div class="field row3">
+          <div class="field"><label>Owner</label><input name="owner" /></div>
+          <div class="field"><label>Due</label><input name="due" placeholder="e.g. W-6 or 2026-01-15" /></div>
+          <div class="field"><label>Priority</label>
+            <select name="priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select>
+          </div>
+        </div>
+        <div class="field row2">
+          <div class="field"><label>Status</label>
+            <select name="status" id="taskStatus"><option value="todo" selected>To do</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="done">Done</option><option value="cancelled">Cancelled</option></select>
+          </div>
+          <div class="field"><label>Tags <span class="hint">(comma separated)</span></label><input name="tags" id="taskTags" placeholder="e.g. infra, urgent" /></div>
+        </div>
+
+        <div class="field hidden" id="cancelledReasonField">
+          <label>Cancellation reason <span class="hint">(required)</span></label>
+          <textarea name="cancelledReason" id="cancelledReason" rows="2" placeholder="Why is this task being cancelled?"></textarea>
+        </div>
+
+        <div class="field">
+          <div class="descHead">
+            <label>Description <span class="hint">(Markdown)</span></label>
+            <div class="descTabs">
+              <button type="button" class="tabBtn active" data-tab="write" id="descWriteTab">Write</button>
+              <button type="button" class="tabBtn" data-tab="preview" id="descPreviewTab">Preview</button>
+            </div>
+          </div>
+          <textarea name="notes" id="taskDesc" rows="6" placeholder="Details, links, acceptance criteria... supports **markdown**"></textarea>
+          <div id="descPreview" class="mdPreview hidden"></div>
+        </div>
+
+        <div class="field">
+          <label>Subtasks <span class="hint" id="subtaskCount"></span></label>
+          <div id="subtaskList" class="subtaskList"></div>
+          <div class="subtaskAdd">
+            <input type="text" id="subtaskInput" placeholder="Add a subtask and press Enter" />
+            <button type="button" class="ghost" id="subtaskAddBtn">Add</button>
+          </div>
+        </div>
+      </div>
+      <div class="dlg-foot">
+        <button type="button" class="ghost" data-close>Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="riskDlg">
+    <form method="dialog" id="riskForm">
+      <div class="dlg-head" id="riskDlgTitle">Add risk</div>
+      <div class="dlg-body">
+        <div class="field"><label>Risk</label><input name="risk" required /></div>
+        <div class="field row2">
+          <div class="field"><label>Impact</label>
+            <select name="impact"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select>
+          </div>
+          <div class="field"><label>Status</label>
+            <select name="status"><option value="open" selected>Open</option><option value="mitigating">Mitigating</option><option value="closed">Closed</option></select>
+          </div>
+        </div>
+        <div class="field"><label>Mitigation</label><textarea name="mitigation" rows="3"></textarea></div>
+      </div>
+      <div class="dlg-foot">
+        <button type="button" class="ghost" data-close>Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="projectsDlg">
+    <div class="dlg-head">Projects</div>
+    <div class="dlg-body">
+      <div id="projectCards" class="projectCards"></div>
+
+      <div class="field">
+        <label>New project</label>
+        <div class="field row2">
+          <input type="text" id="newProjectName" placeholder="Project name" />
+          <select id="newProjectClone"><option value="">Start blank</option></select>
+        </div>
+        <div class="field row2 newProjectRow2">
+          <input type="color" id="newProjectColor" value="#7511e2" title="Accent color" />
+          <button type="button" class="primary" id="createProjectBtn">+ Create project</button>
+        </div>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="ghost" data-close>Close</button>
+    </div>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

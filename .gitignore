@@ -1,0 +1,14 @@
+# Runtime state, created on first run (see README "Data layout").
+# data/ is the durable JSON state — real project content, never commit it.
+# exports/ is derived (TRACKER.md + tasks.csv + risks.csv), rewritten on save.
+# Mirrors .dockerignore.
+data/
+exports/
+
+node_modules/
+*.log
+
+# OS / editor
+.DS_Store
+*.swp
+*~
