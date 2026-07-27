@@ -1,0 +1,18 @@
+{
+  "name": "project-tracker-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "MCP server exposing the Project Tracker v1 API as tools.",
+  "type": "module",
+  "bin": { "project-tracker-mcp": "./index.js" },
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "zod": "^3.23.8"
+  }
+}

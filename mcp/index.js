@@ -1,0 +1,467 @@
+#!/usr/bin/env node
+// MCP server exposing the Project Tracker v1 API as tools and resources.
+//
+// Transport is stdio, so NOTHING may be written to stdout except protocol
+// frames -- every diagnostic here goes to stderr via console.error. A stray
+// console.log would corrupt the session.
+//
+// Configuration (environment):
+//   TRACKER_URL         base URL of the tracker (default http://localhost:4173).
+//                       Accepts either the origin or the /api/v1 base.
+//   TRACKER_TOKEN       bearer token, if the tracker runs with API_TOKEN set.
+//   TRACKER_TIMEOUT_MS  per-request timeout (default 15000).
+
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+import { TrackerClient, TrackerApiError } from './client.js';
+
+const TRACKER_URL = process.env.TRACKER_URL || 'http://localhost:4173';
+const TRACKER_TOKEN = process.env.TRACKER_TOKEN || '';
+const TIMEOUT_MS = Number(process.env.TRACKER_TIMEOUT_MS || 15000);
+
+const client = new TrackerClient({
+  baseUrl: TRACKER_URL,
+  token: TRACKER_TOKEN,
+  timeoutMs: TIMEOUT_MS,
+});
+
+// ---------------------------------------------------------------------------
+// Result helpers
+// ---------------------------------------------------------------------------
+
+const asText = (value) => ({
+  content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
+});
+
+/**
+ * Turn a thrown error into a tool error the model can act on. Returning
+ * isError rather than throwing keeps the session alive and lets the model
+ * correct itself -- validation failures come back with the offending fields.
+ */
+const asError = (err) => ({
+  isError: true,
+  content: [{
+    type: 'text',
+    text: err instanceof TrackerApiError ? err.toAgentMessage() : `unexpected error: ${err.message}`,
+  }],
+});
+
+/** Wrap a handler so no exception escapes as a protocol-level fault. */
+const handler = (fn) => async (args) => {
+  try {
+    return await fn(args || {});
+  } catch (err) {
+    if (!(err instanceof TrackerApiError)) console.error('[mcp] unexpected:', err);
+    return asError(err);
+  }
+};
+
+// Strip undefined so a PATCH only sends the fields the caller actually set.
+const defined = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
+
+// ---------------------------------------------------------------------------
+// Shared schema fragments
+// ---------------------------------------------------------------------------
+
+const slugArg = z.string().describe('Project slug, e.g. "afcea-mission-ready-ai". Use list_projects to find it.');
+const ifMatchArg = z.string().optional().describe(
+  'Optional ETag from a previous read. If the project changed since, the write fails with precondition_failed instead of overwriting.'
+);
+
+const TASK_STATUS = z.enum(['todo', 'in_progress', 'blocked', 'done', 'cancelled']);
+const PRIORITY = z.enum(['low', 'medium', 'high']);
+const RISK_STATUS = z.enum(['open', 'mitigating', 'closed']);
+
+const subtaskShape = z.object({
+  text: z.string().min(1).max(2000),
+  done: z.boolean().optional(),
+}).describe('A checklist item. Ids are assigned by the server.');
+
+const server = new McpServer(
+  { name: 'project-tracker', version: '1.0.0' },
+  {
+    instructions: [
+      'Tools for a self-hosted multi-project task tracker.',
+      '',
+      'Typical flow: list_projects to find a slug, then get_project_state for a full',
+      'picture, or list_tasks with filters for something narrower.',
+      '',
+      'Notes that matter:',
+      '- Task ids (T1), risk ids (R1), workstream ids (WS1) and milestone ids (M1) are',
+      '  per-project and assigned by the server. Never invent them.',
+      '- A task\'s workstream/milestone must already exist in that project. Create the',
+      '  workstream or milestone first, or pass "" for none.',
+      '- Setting a task to "cancelled" requires cancelled_reason.',
+      '- update_* tools are partial: send only the fields you want to change.',
+      '- To avoid clobbering a concurrent edit, pass the etag from a read as if_match.',
+    ].join('\n'),
+  }
+);
+
+// ---------------------------------------------------------------------------
+// Projects
+// ---------------------------------------------------------------------------
+
+server.registerTool('list_projects', {
+  title: 'List projects',
+  description: 'List every project with rollup stats (task total, done count, open risks, last update). Start here to find a project slug.',
+  inputSchema: {
+    archived: z.boolean().optional().describe('Omit for all projects. true for only archived, false for only active.'),
+  },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, handler(async ({ archived }) => {
+  const { data } = await client.get('/projects', {
+    query: { archived: archived === undefined ? undefined : String(archived) },
+  });
+  return asText(data);
+}));
+
+server.registerTool('get_project', {
+  title: 'Get project summary',
+  description: 'Registry entry and rollup stats for one project. For the full contents use get_project_state.',
+  inputSchema: { slug: slugArg },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, handler(async ({ slug }) => asText((await client.get(`/projects/${slug}`)).data)));
+
+server.registerTool('get_project_state', {
+  title: 'Get full project state',
+  description: 'The entire project in one call: meta, workstreams, milestones, tasks and risks, plus an etag you can pass to write tools as if_match. Use this to understand a project before editing it.',
+  inputSchema: { slug: slugArg },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, handler(async ({ slug }) => {
+  const { data, etag } = await client.get(`/projects/${slug}/state`);
+  return asText({ etag, ...data });
+}));
+
+server.registerTool('create_project', {
+  title: 'Create project',
+  description: 'Create a project. The slug is derived from the name. clone_from copies another project\'s workstreams and milestones (not its tasks or risks).',
+  inputSchema: {
+    name: z.string().min(1).max(300),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe('Hex colour, e.g. #7511e2.'),
+    clone_from: z.string().optional().describe('Slug of an existing project to copy structure from.'),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+}, handler(async ({ name, color, clone_from }) =>
+  asText((await client.post('/projects', defined({ name, color, cloneFrom: clone_from }))).data)));
+
+server.registerTool('update_project', {
+  title: 'Update project',
+  description: 'Rename, recolour or archive/unarchive a project. Partial: send only what changes.',
+  inputSchema: {
+    slug: slugArg,
+    name: z.string().min(1).max(300).optional(),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    archived: z.boolean().optional(),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+}, handler(async ({ slug, ...rest }) =>
+  asText((await client.patch(`/projects/${slug}`, defined(rest))).data)));
+
+server.registerTool('delete_project', {
+  title: 'Delete project',
+  description: 'Permanently delete a project, its data file and its exports. This cannot be undone — confirm with the user first.',
+  inputSchema: { slug: slugArg },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+}, handler(async ({ slug }) => {
+  await client.del(`/projects/${slug}`);
+  return asText({ deleted: slug });
+}));
+
+server.registerTool('export_project', {
+  title: 'Export project',
+  description: 'Render a project as human-readable Markdown, or as CSV of tasks or risks. Good for reports and summaries.',
+  inputSchema: {
+    slug: slugArg,
+    format: z.enum(['markdown', 'tasks.csv', 'risks.csv']).default('markdown'),
+  },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, handler(async ({ slug, format }) =>
+  asText((await client.get(`/projects/${slug}/export`, { query: { format }, raw: true })).data)));
+
+// ---------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------
+
+server.registerTool('list_tasks', {
+  title: 'List tasks',
+  description: 'List a project\'s tasks. All filters combine with AND. `total` is the count after filtering and before pagination.',
+  inputSchema: {
+    slug: slugArg,
+    status: TASK_STATUS.optional(),
+    priority: PRIORITY.optional(),
+    workstream: z.string().optional().describe('Workstream id, e.g. WS1.'),
+    milestone: z.string().optional().describe('Milestone id, e.g. M2.'),
+    owner: z.string().optional().describe('Case-insensitive exact match.'),
+    tag: z.string().optional().describe('Case-insensitive tag match.'),
+    q: z.string().optional().describe('Case-insensitive substring search over title and notes.'),
+    limit: z.number().int().min(1).max(1000).optional(),
+    offset: z.number().int().min(0).optional(),
+  },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, handler(async ({ slug, ...query }) =>
+  asText((await client.get(`/projects/${slug}/tasks`, { query: defined(query) })).data)));
+
+server.registerTool('get_task', {
+  title: 'Get task',
+  description: 'Fetch one task by id.',
+  inputSchema: { slug: slugArg, task_id: z.string().describe('e.g. T12') },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, handler(async ({ slug, task_id }) =>
+  asText((await client.get(`/projects/${slug}/tasks/${task_id}`)).data)));
+
+server.registerTool('create_task', {
+  title: 'Create task',
+  description: 'Create a task. Only title is required; status defaults to todo, priority to medium, owner to TBD. workstream and milestone must already exist in this project.',
+  inputSchema: {
+    slug: slugArg,
+    title: z.string().min(1).max(500),
+    workstream: z.string().optional().describe('Existing workstream id, or "" for none.'),
+    milestone: z.string().optional().describe('Existing milestone id, or "" for none.'),
+    owner: z.string().max(200).optional(),
+    due: z.string().optional().describe('ISO date YYYY-MM-DD, or "" for none.'),
+    priority: PRIORITY.optional(),
+    status: TASK_STATUS.optional(),
+    cancelled_reason: z.string().optional().describe('Required if status is "cancelled".'),
+    notes: z.string().max(20000).optional().describe('Markdown.'),
+    tags: z.array(z.string()).optional(),
+    subtasks: z.array(subtaskShape).max(500).optional(),
+    if_match: ifMatchArg,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+}, handler(async ({ slug, if_match, cancelled_reason, ...rest }) =>
+  asText((await client.post(`/projects/${slug}/tasks`,
+    defined({ ...rest, cancelledReason: cancelled_reason }), { ifMatch: if_match })).data)));
+
+server.registerTool('update_task', {
+  title: 'Update task',
+  description: 'Partially update a task — send only the fields that change. Setting status to "cancelled" requires cancelled_reason; moving off cancelled clears it automatically.',
+  inputSchema: {
+    slug: slugArg,
+    task_id: z.string().describe('e.g. T12'),
+    title: z.string().min(1).max(500).optional(),
+    workstream: z.string().optional(),
+    milestone: z.string().optional(),
+    owner: z.string().max(200).optional(),
+    due: z.string().optional().describe('ISO date YYYY-MM-DD, or "" to clear.'),
+    priority: PRIORITY.optional(),
+    status: TASK_STATUS.optional(),
+    cancelled_reason: z.string().optional(),
+    notes: z.string().max(20000).optional(),
+    tags: z.array(z.string()).optional().describe('Replaces the whole tag list.'),
+    subtasks: z.array(subtaskShape).max(500).optional().describe('Replaces the whole subtask list.'),
+    if_match: ifMatchArg,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+}, handler(async ({ slug, task_id, if_match, cancelled_reason, ...rest }) =>
+  asText((await client.patch(`/projects/${slug}/tasks/${task_id}`,
+    defined({ ...rest, cancelledReason: cancelled_reason }), { ifMatch: if_match })).data)));
+
+server.registerTool('delete_task', {
+  title: 'Delete task',
+  description: 'Permanently delete a task. Prefer setting status to "cancelled" with a reason if you want to keep the record.',
+  inputSchema: { slug: slugArg, task_id: z.string(), if_match: ifMatchArg },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+}, handler(async ({ slug, task_id, if_match }) => {
+  await client.del(`/projects/${slug}/tasks/${task_id}`, { ifMatch: if_match });
+  return asText({ deleted: task_id });
+}));
+
+server.registerTool('list_tags', {
+  title: 'List tags',
+  description: 'Distinct tags in use across a project\'s tasks, sorted.',
+  inputSchema: { slug: slugArg },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, handler(async ({ slug }) => asText((await client.get(`/projects/${slug}/tags`)).data)));
+
+// ---------------------------------------------------------------------------
+// Risks
+// ---------------------------------------------------------------------------
+
+server.registerTool('list_risks', {
+  title: 'List risks',
+  description: 'List a project\'s risk register.',
+  inputSchema: {
+    slug: slugArg,
+    limit: z.number().int().min(1).max(1000).optional(),
+    offset: z.number().int().min(0).optional(),
+  },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, handler(async ({ slug, ...query }) =>
+  asText((await client.get(`/projects/${slug}/risks`, { query: defined(query) })).data)));
+
+server.registerTool('create_risk', {
+  title: 'Create risk',
+  description: 'Add a risk. impact defaults to medium, status to open.',
+  inputSchema: {
+    slug: slugArg,
+    risk: z.string().min(1).max(1000).describe('The risk statement.'),
+    impact: PRIORITY.optional(),
+    status: RISK_STATUS.optional(),
+    mitigation: z.string().max(20000).optional(),
+    if_match: ifMatchArg,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+}, handler(async ({ slug, if_match, ...rest }) =>
+  asText((await client.post(`/projects/${slug}/risks`, defined(rest), { ifMatch: if_match })).data)));
+
+server.registerTool('update_risk', {
+  title: 'Update risk',
+  description: 'Partially update a risk — typically to change status or record a mitigation.',
+  inputSchema: {
+    slug: slugArg,
+    risk_id: z.string().describe('e.g. R3'),
+    risk: z.string().min(1).max(1000).optional(),
+    impact: PRIORITY.optional(),
+    status: RISK_STATUS.optional(),
+    mitigation: z.string().max(20000).optional(),
+    if_match: ifMatchArg,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+}, handler(async ({ slug, risk_id, if_match, ...rest }) =>
+  asText((await client.patch(`/projects/${slug}/risks/${risk_id}`, defined(rest), { ifMatch: if_match })).data)));
+
+server.registerTool('delete_risk', {
+  title: 'Delete risk',
+  description: 'Permanently delete a risk. Prefer setting status to "closed" to keep the record.',
+  inputSchema: { slug: slugArg, risk_id: z.string(), if_match: ifMatchArg },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+}, handler(async ({ slug, risk_id, if_match }) => {
+  await client.del(`/projects/${slug}/risks/${risk_id}`, { ifMatch: if_match });
+  return asText({ deleted: risk_id });
+}));
+
+// ---------------------------------------------------------------------------
+// Workstreams and milestones
+// ---------------------------------------------------------------------------
+
+for (const [kind, plural, idExample] of [
+  ['workstream', 'workstreams', 'WS1'],
+  ['milestone', 'milestones', 'M2'],
+]) {
+  const extraCreate = kind === 'workstream'
+    ? { owner: z.string().max(200).optional(), purpose: z.string().max(5000).optional() }
+    : {
+        target: z.string().optional().describe('ISO date YYYY-MM-DD, or "" for none.'),
+        exit: z.string().max(5000).optional().describe('Exit criteria.'),
+      };
+
+  server.registerTool(`list_${plural}`, {
+    title: `List ${plural}`,
+    description: `List a project's ${plural}. Task ids reference these by id.`,
+    inputSchema: { slug: slugArg },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  }, handler(async ({ slug }) => asText((await client.get(`/projects/${slug}/${plural}`)).data)));
+
+  server.registerTool(`create_${kind}`, {
+    title: `Create ${kind}`,
+    description: `Create a ${kind}. Do this before assigning a task to it — a task may only reference a ${kind} that already exists.`,
+    inputSchema: {
+      slug: slugArg,
+      name: z.string().min(1).max(300),
+      ...extraCreate,
+      if_match: ifMatchArg,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, handler(async ({ slug, if_match, ...rest }) =>
+    asText((await client.post(`/projects/${slug}/${plural}`, defined(rest), { ifMatch: if_match })).data)));
+
+  server.registerTool(`update_${kind}`, {
+    title: `Update ${kind}`,
+    description: `Partially update a ${kind}.`,
+    inputSchema: {
+      slug: slugArg,
+      [`${kind}_id`]: z.string().describe(`e.g. ${idExample}`),
+      name: z.string().min(1).max(300).optional(),
+      ...extraCreate,
+      if_match: ifMatchArg,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  }, handler(async (args) => {
+    const { slug, if_match, ...rest } = args;
+    const id = rest[`${kind}_id`];
+    delete rest[`${kind}_id`];
+    return asText((await client.patch(`/projects/${slug}/${plural}/${id}`, defined(rest), { ifMatch: if_match })).data);
+  }));
+
+  server.registerTool(`delete_${kind}`, {
+    title: `Delete ${kind}`,
+    description: `Delete a ${kind}. Refused with still_referenced if any task still points at it — clear or reassign those tasks first.`,
+    inputSchema: {
+      slug: slugArg,
+      [`${kind}_id`]: z.string().describe(`e.g. ${idExample}`),
+      if_match: ifMatchArg,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  }, handler(async (args) => {
+    const id = args[`${kind}_id`];
+    await client.del(`/projects/${args.slug}/${plural}/${id}`, { ifMatch: args.if_match });
+    return asText({ deleted: id });
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Resources — each project's Markdown tracker, for clients that prefer
+// attaching context over calling a tool.
+// ---------------------------------------------------------------------------
+
+server.registerResource(
+  'project-tracker-markdown',
+  new ResourceTemplate('tracker://{slug}/TRACKER.md', {
+    list: async () => {
+      try {
+        const { data } = await client.get('/projects');
+        return {
+          resources: (data.projects || []).map((p) => ({
+            uri: `tracker://${p.slug}/TRACKER.md`,
+            name: `${p.name} — tracker`,
+            description: `${p.done}/${p.total} tasks done, ${p.openRisks} open risks.`,
+            mimeType: 'text/markdown',
+          })),
+        };
+      } catch (err) {
+        console.error('[mcp] could not list projects for resources:', err.message);
+        return { resources: [] };
+      }
+    },
+  }),
+  {
+    title: 'Project tracker (Markdown)',
+    description: 'Human-readable Markdown rendering of a project: workstreams, milestones, tasks and risks.',
+    mimeType: 'text/markdown',
+  },
+  async (uri, { slug }) => {
+    const { data } = await client.get(`/projects/${slug}/export`, {
+      query: { format: 'markdown' }, raw: true,
+    });
+    return { contents: [{ uri: uri.href, mimeType: 'text/markdown', text: data }] };
+  }
+);
+
+// ---------------------------------------------------------------------------
+// Start
+// ---------------------------------------------------------------------------
+
+async function main() {
+  // Probe once so a misconfigured URL or token is reported at startup, on
+  // stderr, instead of surfacing as a confusing failure on the first tool call.
+  try {
+    const { data } = await client.get('/meta');
+    console.error(`[mcp] tracker ${data.version} at ${client.origin} (auth ${data.authRequired ? 'required' : 'open'})`);
+    if (data.authRequired && !TRACKER_TOKEN) {
+      console.error('[mcp] WARNING: tracker requires a token but TRACKER_TOKEN is not set; calls will fail with 401.');
+    }
+  } catch (err) {
+    console.error(`[mcp] WARNING: could not reach tracker at ${client.origin}: ${err.message}`);
+    console.error('[mcp] starting anyway; tools will report the error until it is reachable.');
+  }
+
+  await server.connect(new StdioServerTransport());
+  console.error('[mcp] project-tracker MCP server ready on stdio');
+}
+
+main().catch((err) => {
+  console.error('[mcp] fatal:', err);
+  process.exit(1);
+});
