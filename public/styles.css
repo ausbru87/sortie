@@ -944,3 +944,24 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
   .runwayMark::after { content: ''; position: absolute; inset: -9px -3px; }
   .runwayMarks { gap: 5px; }
 }
+
+/* Actions must stay on one line. The column is ~72px and Edit+Delete is ~61px,
+   so a 16px separator tipped them into wrapping onto two rows -- which is what
+   they were doing before, making the pair look like a stacked menu. */
+#taskRows td.right, #riskRows td.right { white-space: nowrap; }
+
+/* Destructive row actions sit next to Edit on every single row -- 67 of them on
+   a real project. Red-by-default made the page look alarmed and put a
+   same-weight destructive control one mis-click from a benign one. Quiet until
+   pointed at, then unmistakably red. */
+.rowDanger {
+  margin-left: 10px;
+  color: var(--muted);
+  transition: color .1s ease;
+}
+.rowDanger:hover,
+.rowDanger:focus-visible {
+  color: var(--blocked);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

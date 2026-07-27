@@ -184,12 +184,13 @@ function renderFilters() {
   const fw = $('#filterWs'), fm = $('#filterMilestone'), ft = $('#filterTag');
   const curW = fw.value, curM = fm.value, curT = ft.value;
   fw.innerHTML = '<option value="">All workstreams</option>';
-  STATE.workstreams.forEach((w) => fw.append(el('option', { value: w.id }, w.id + ' · ' + w.name)));
+  STATE.workstreams.forEach((w) => fw.append(el('option', { value: w.id, title: w.id + ' · ' + w.name }, w.id + ' · ' + w.name)));
   fm.innerHTML = '<option value="">All milestones</option>';
-  STATE.milestones.forEach((m) => fm.append(el('option', { value: m.id }, m.id + ' · ' + m.name)));
+  STATE.milestones.forEach((m) => fm.append(el('option', { value: m.id, title: m.id + ' · ' + m.name }, m.id + ' · ' + m.name)));
   ft.innerHTML = '<option value="">All tags</option>';
   allTags().forEach((t) => ft.append(el('option', { value: t }, t)));
   fw.value = curW; fm.value = curM; ft.value = curT;
+  [fw, fm].forEach(syncSelectTitle);
 }
 
 function filteredTasks() {
@@ -384,7 +385,7 @@ function renderTasks() {
     const actions = el('td', { class: 'right' });
     const edit = el('button', { class: 'linkish' }, 'Edit');
     edit.onclick = (e) => { stopClick(e); openTaskDialog(t); };
-    const del = el('button', { class: 'linkish', style: 'margin-left:12px;color:var(--blocked)' }, 'Delete');
+    const del = el('button', { class: 'linkish rowDanger' }, 'Delete');
     del.onclick = async (e) => {
       stopClick(e);
       if (confirm('Delete task ' + t.id + '?')) { await papi('DELETE', 'tasks/' + t.id); refresh(); }
@@ -550,7 +551,7 @@ function renderRisks() {
   tb.innerHTML = '';
   STATE.risks.forEach((r) => {
     const actions = el('td', { class: 'right' });
-    const del = el('button', { class: 'linkish dlgDanger' }, 'Delete');
+    const del = el('button', { class: 'linkish rowDanger' }, 'Delete');
     const statusSel = el('select', {});
     ['open', 'mitigating', 'closed'].forEach((s) => {
       const o = el('option', { value: s }, s);
@@ -584,7 +585,23 @@ function renderRisks() {
 function fillSelect(sel, items, first) {
   sel.innerHTML = '';
   sel.append(el('option', { value: '' }, first));
-  items.forEach((i) => sel.append(el('option', { value: i.id }, i.id + ' · ' + i.name)));
+  items.forEach((i) => {
+    const label = i.id + ' · ' + i.name;
+    sel.append(el('option', { value: i.id, title: label }, label));
+  });
+  // A long name is wider than the control and gets clipped when the select is
+  // closed. Dropping the id prefix would not help -- the longest name alone
+  // still overflows -- so surface the whole value on hover instead.
+  syncSelectTitle(sel);
+  if (!sel.dataset.titleSync) {
+    sel.addEventListener('change', () => syncSelectTitle(sel));
+    sel.dataset.titleSync = '1';
+  }
+}
+
+function syncSelectTitle(sel) {
+  const opt = sel.options[sel.selectedIndex];
+  sel.title = opt && opt.value ? opt.text : '';
 }
 
 let editingTaskId = null;
@@ -693,6 +710,8 @@ function openTaskDialog(task) {
     f.title.value = task.title || '';
     f.workstream.value = task.workstream || '';
     f.milestone.value = task.milestone || '';
+    syncSelectTitle($('#taskWs'));
+    syncSelectTitle($('#taskMs'));
     f.owner.value = task.owner || '';
     f.due.value = task.due || '';
     f.priority.value = task.priority || 'medium';
@@ -817,7 +836,7 @@ function wire() {
   $('#addTask').onclick = () => openTaskDialog(null);
   $('#addRisk').onclick = () => openRiskDialog(null);
   ['#filterWs', '#filterStatus', '#filterMilestone', '#filterTag'].forEach((s) =>
-    $(s).addEventListener('change', () => { renderTasks(); renderBoard(); })
+    $(s).addEventListener('change', () => { syncSelectTitle($(s)); renderTasks(); renderBoard(); })
   );
   $('#search').addEventListener('input', () => { renderTasks(); renderBoard(); });
 
