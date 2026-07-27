@@ -1,0 +1,311 @@
+# Project Tracker API (v1)
+
+Base path: **`/api/v1`**. The machine-readable spec is [`openapi.yaml`](../openapi.yaml),
+also served by a running instance at `GET /openapi.yaml`.
+
+Everything speaks JSON except `GET /projects/{slug}/export`, which returns text.
+
+- [Concepts](#concepts)
+- [Authentication](#authentication)
+- [Errors](#errors)
+- [Concurrency and ETags](#concurrency-and-etags)
+- [Endpoints](#endpoints)
+- [Object shapes](#object-shapes)
+- [Configuration](#configuration)
+- [Recipes](#recipes)
+- [Migrating from the unversioned API](#migrating-from-the-unversioned-api)
+
+## Concepts
+
+A **project** has a `slug` (derived from its name, `^[a-z0-9]+(?:-[a-z0-9]+)*$`) and
+owns four collections:
+
+| Collection | Id prefix | Purpose |
+|---|---|---|
+| `tasks` | `T` | The work. References one workstream and one milestone. |
+| `risks` | `R` | Risk register. |
+| `workstreams` | `WS` | Grouping for tasks. |
+| `milestones` | `M` | Dated checkpoints. |
+
+Subtasks live inside a task and get `ST` ids.
+
+The **project document** — all four collections plus `meta` — is the unit of
+atomicity. Every mutation rewrites it as a whole, under a per-project lock.
+
+Ids are **server-owned, monotonic, and never reused**. Sending `id` in a request
+body is ignored.
+
+## Authentication
+
+Off by default. Start the server with `API_TOKEN` set and every `/api/v1/**`
+request then needs:
+
+```
+Authorization: Bearer <token>
+```
+
+- Missing or malformed header → `401 unauthorized` (with a `WWW-Authenticate` challenge).
+- Present but wrong → `403 forbidden`. Compared in constant time.
+- `GET /healthz` is **always open** so a container probe needs no credential.
+
+Discover which mode an instance is in via `authRequired` on `GET /api/v1/meta`.
+
+## Errors
+
+Every failure has the same envelope:
+
+```json
+{
+  "error": {
+    "code": "validation_failed",
+    "message": "request body failed validation",
+    "details": [
+      { "field": "status", "message": "must be one of: todo, in_progress, blocked, done, cancelled" },
+      { "field": "due", "message": "is not a real calendar date" }
+    ]
+  }
+}
+```
+
+`code` is stable — branch on it. `message` is for humans. `details` appears on
+`422` and lists **every** invalid field, not just the first.
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `invalid_json` | Body is not parseable JSON. |
+| 400 | `invalid_body` | Body parsed but is not a JSON object. |
+| 400 | `invalid_slug` | Slug in the path is malformed. |
+| 400 | `invalid_id` | Id in the path is malformed. |
+| 400 | `invalid_format` | Unknown `format` on export. |
+| 400 | `clone_source_missing` | `cloneFrom` names a project that does not exist. |
+| 401 | `unauthorized` | Auth on, credential absent. |
+| 403 | `forbidden` | Auth on, token wrong. |
+| 404 | `not_found` | No such project, item or endpoint. |
+| 404 | `unversioned_api_removed` | You called the old `/api/*` surface. |
+| 405 | `method_not_allowed` | Response carries an `Allow` header. |
+| 409 | `still_referenced` | Workstream/milestone still used by tasks. |
+| 412 | `precondition_failed` | `If-Match` did not match. |
+| 413 | `payload_too_large` | Body over `MAX_BODY_BYTES`. |
+| 422 | `validation_failed` | See `details`. |
+| 500 | `project_data_corrupt` | The project's JSON file is unparseable. |
+| 500 | `project_data_missing` | Registry lists it, data file unreadable. |
+| 500 | `registry_corrupt` | `registry.json` is unparseable. |
+| 500 | `internal_error` | Unexpected fault; details are logged, not returned. |
+
+## Concurrency and ETags
+
+Concurrent mutations cannot lose each other: each one re-reads the project
+document inside a per-project lock. Twenty parallel task creations produce twenty
+tasks with twenty distinct ids.
+
+That protects against *interleaving*, not against *stale overwrites* — two clients
+that both read a task and both PATCH it still resolve last-write-wins. To detect
+that, use the ETag:
+
+1. Read anything that returns an `ETag` (state, a collection, an item). It is the
+   version of the whole project document.
+2. Send it back as `If-Match` on your mutation.
+3. If the project changed in between you get `412 precondition_failed`. Re-read
+   and retry.
+
+`If-Match: *` always matches. Omitting the header opts out.
+
+Because the ETag covers the whole document, an unrelated change elsewhere in the
+same project also invalidates it. That is intentional — the document is the unit
+of atomicity — but it means `If-Match` is best for read-modify-write cycles, not
+for high-frequency independent edits.
+
+## Endpoints
+
+### Service
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/healthz` | Liveness. Open even when auth is on. Reads no project data. |
+| `GET` | `/openapi.yaml` | This API's spec. |
+| `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
+
+### Projects
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/v1/projects` | `{ projects: [...] }` with rollup stats. `?archived=true\|false` filters; omit for all. |
+| `POST` | `/api/v1/projects` | Body `{ name, color?, cloneFrom? }` → `201` + `Location`. |
+| `GET` | `/api/v1/projects/{slug}` | Registry entry + stats. |
+| `PATCH` | `/api/v1/projects/{slug}` | `{ name?, color?, archived? }`. Renaming also updates `meta.title`. |
+| `DELETE` | `/api/v1/projects/{slug}` | `204`. Removes the data file and the exports. |
+| `GET` | `/api/v1/projects/{slug}/state` | The entire project document. Carries `ETag`. |
+| `GET` | `/api/v1/projects/{slug}/tags` | `{ tags: [...] }`, distinct and sorted. |
+| `GET` | `/api/v1/projects/{slug}/export` | `?format=markdown\|tasks.csv\|risks.csv`. Returns text. |
+
+`cloneFrom` copies workstreams and milestones from an existing project, not its
+tasks or risks. It must be a valid slug that exists.
+
+Project stats on list/get: `total` (tasks), `done`, `openRisks` (not closed),
+`updatedAt`.
+
+### Tasks, risks, workstreams, milestones
+
+All four follow the same shape, where `<coll>` is `tasks`, `risks`,
+`workstreams` or `milestones`:
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/v1/projects/{slug}/<coll>` | `{ <coll>: [...], total, offset, limit }` + `ETag`. |
+| `POST` | `/api/v1/projects/{slug}/<coll>` | `201` + `Location`. |
+| `GET` | `/api/v1/projects/{slug}/<coll>/{id}` | Single item + `ETag`. |
+| `PATCH` | `/api/v1/projects/{slug}/<coll>/{id}` | Partial update; only supplied fields change. |
+| `DELETE` | `/api/v1/projects/{slug}/<coll>/{id}` | `204`. |
+
+There is no `PUT` — it returns `405` with an `Allow` header. `PATCH` is always
+partial.
+
+**Task list filters** (all AND-combined):
+
+| Param | Behaviour |
+|---|---|
+| `status` | Exact. |
+| `priority` | Exact. |
+| `workstream` | Exact id. |
+| `milestone` | Exact id. |
+| `owner` | Case-insensitive exact. |
+| `tag` | Case-insensitive; matches if the task carries the tag. |
+| `q` | Case-insensitive substring over `title` and `notes`. |
+| `limit` | Omit for unlimited. Capped at 1000. |
+| `offset` | Default 0. |
+
+`total` is the count **after** filtering and **before** pagination.
+
+**Deleting a workstream or milestone** that tasks still reference fails with
+`409 still_referenced`, listing the offending task ids. Clear or reassign those
+tasks first. This keeps the Markdown/CSV exports free of dangling references.
+
+## Object shapes
+
+### Task
+
+```json
+{
+  "id": "T12",
+  "title": "Ship the thing",
+  "workstream": "WS1",
+  "milestone": "M2",
+  "owner": "Austen",
+  "due": "2026-08-01",
+  "priority": "high",
+  "status": "in_progress",
+  "notes": "**Markdown** description.",
+  "tags": ["airgap", "critical"],
+  "subtasks": [{ "id": "ST7", "text": "step 1", "done": true }]
+}
+```
+
+| Field | Rules |
+|---|---|
+| `title` | Required on create. Non-empty, ≤ 500 chars. |
+| `status` | `todo`, `in_progress`, `blocked`, `done`, `cancelled`. Default `todo`. |
+| `priority` | `low`, `medium`, `high`. Default `medium`. |
+| `owner` | ≤ 200 chars. Default `TBD`. |
+| `due` | `YYYY-MM-DD` or `""`. Rejects impossible dates like `2026-02-30`. |
+| `workstream` / `milestone` | Must be an id that exists **in this project**, or `""`. |
+| `notes` | Markdown, ≤ 20000 chars. |
+| `tags` | Array of strings, or a comma-separated string. De-duplicated case-insensitively; original casing of the first occurrence is kept. |
+| `subtasks` | ≤ 500 entries, each `text` non-empty and ≤ 2000 chars. Ids are assigned server-side. |
+| `cancelledReason` | **Required** when `status` is `cancelled`. Removed automatically when the task leaves `cancelled`. |
+
+### Risk
+
+```json
+{ "id": "R3", "risk": "Show-floor network unreliable", "impact": "high", "status": "open", "mitigation": "Airgap-first design." }
+```
+
+`risk` required on create. `impact` one of `low`/`medium`/`high` (default
+`medium`). `status` one of `open`/`mitigating`/`closed` (default `open`).
+Unknown fields are dropped.
+
+### Workstream / Milestone
+
+```json
+{ "id": "WS4", "name": "Platform", "owner": "Austen", "purpose": "base layer" }
+{ "id": "M2",  "name": "Alpha", "target": "2026-08-01", "exit": "demo works" }
+```
+
+`name` required on create. `target` is `YYYY-MM-DD` or `""`.
+
+## Configuration
+
+| Var | Default | Notes |
+|---|---|---|
+| `PORT` | `4173` | |
+| `HOST` | `0.0.0.0` | |
+| `API_TOKEN` | *(unset)* | Set to require `Authorization: Bearer`. |
+| `CORS_ORIGIN` | *(unset)* | Set to enable CORS for that origin and answer preflights. |
+| `MAX_BODY_BYTES` | `1048576` | Request body ceiling. |
+| `LOG_REQUESTS` | `1` | `0` silences the per-request log line. |
+| `DATA_DIR` | `./data` | Durable state. |
+| `EXPORTS_DIR` | `./exports` | Derived; safe to delete. |
+
+## Recipes
+
+Create a task and read it back:
+
+```sh
+BASE=http://localhost:4173/api/v1
+curl -sS -X POST "$BASE/projects/my-project/tasks" \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Write the runbook","priority":"high","workstream":"WS1"}'
+```
+
+Safe read-modify-write with `If-Match`:
+
+```sh
+ETAG=$(curl -sS -D- -o /dev/null "$BASE/projects/my-project/state" \
+       | awk 'tolower($1)=="etag:"{print $2}' | tr -d '\r')
+
+curl -sS -X PATCH "$BASE/projects/my-project/tasks/T1" \
+  -H 'Content-Type: application/json' -H "If-Match: $ETAG" \
+  -d '{"status":"done"}'
+# 412 => someone else changed the project; re-read and retry.
+```
+
+Everything still open, by priority:
+
+```sh
+curl -sS "$BASE/projects/my-project/tasks?status=todo&priority=high"
+```
+
+With auth on:
+
+```sh
+curl -sS -H "Authorization: Bearer $API_TOKEN" "$BASE/projects"
+```
+
+## Migrating from the unversioned API
+
+The old `/api/*` surface is gone; it now returns `404 unversioned_api_removed`.
+Changes that affect callers:
+
+| Before | Now |
+|---|---|
+| `/api/projects/...` | `/api/v1/projects/...` |
+| `GET /projects` → bare array | `{ "projects": [...] }` |
+| `GET .../tasks` → bare array | `{ "tasks": [...], "total", "offset", "limit" }` |
+| `GET .../tags` → bare array | `{ "tags": [...] }` |
+| `DELETE` → `200` + deleted object | `204` with no body |
+| `{ "error": "some string" }` | `{ "error": { "code", "message", "details"? } }` |
+| Validation failure → `400` | `422` with per-field `details` |
+| `PUT` accepted as an alias for `PATCH` | `405` with `Allow` |
+| Any thrown error → `400` | Correct status; genuine faults are `500` |
+
+New in v1: `meta`, `healthz`, `export`, workstream and milestone write endpoints,
+task filtering/search/pagination, ETag/`If-Match`, bearer auth, CORS.
+
+Behaviour changes worth knowing:
+
+- A task's `workstream`/`milestone` must now reference something real. Previously
+  any string was accepted, which produced dangling references in exports.
+- Deleting a referenced workstream/milestone is refused (`409`) instead of
+  silently orphaning tasks.
+- Risk `PATCH` is validated. Previously the request body was merged in wholesale,
+  so any field name and any value persisted.
+- Ids are no longer recycled after a delete.

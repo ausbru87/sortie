@@ -1,26 +1,74 @@
 'use strict';
 
-// Zero-dependency multi-project tracker server.
-// Uses only Node built-ins. Each project's data lives in its own file under
-// data/projects/<slug>.json; data/registry.json lists all known projects.
+// Zero-dependency multi-project tracker server. Node built-ins only.
+//
+// Data layout (see README):
+//   data/registry.json         list of projects
+//   data/projects/<slug>.json  per-project document (the unit of atomicity)
+//   exports/<slug>/*           derived Markdown/CSV, rewritten on every save
+//
+// The HTTP API is versioned at /api/v1 and documented in docs/api.md +
+// openapi.yaml. The unversioned /api/* surface that shipped before v1 is gone;
+// requests to it get a 404 that names the replacement.
+//
+// Concurrency model. A project document is read-modify-written as a whole, so
+// every mutation runs inside a per-slug async lock (withProject) that reads the
+// document *fresh inside the lock*. Without that, two concurrent PATCHes both
+// read the same base state and the second silently discards the first's change.
+// The registry has its own lock for the same reason. All writes are
+// tmp-file + rename, so readers outside the lock never observe a partial file
+// and don't need to take one.
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const DATA_DIR = path.join(ROOT, 'data');
+// Overridable so the test suite can point at a scratch directory instead of the
+// working tree. The defaults are unchanged, so the container's /app/data and
+// /app/exports mounts keep working with no configuration.
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
 const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
-const EXPORTS_DIR = path.join(ROOT, 'exports');
+const EXPORTS_DIR = process.env.EXPORTS_DIR ? path.resolve(process.env.EXPORTS_DIR) : path.join(ROOT, 'exports');
 const REGISTRY_FILE = path.join(DATA_DIR, 'registry.json');
-const LEGACY_DATA_FILE = path.join(DATA_DIR, 'project.json'); // pre-multi-project format, read once for migration
+const LEGACY_DATA_FILE = path.join(DATA_DIR, 'project.json'); // pre-multi-project, read once
+const OPENAPI_FILE = path.join(ROOT, 'openapi.yaml');
+
 const PORT = process.env.PORT ? Number(process.env.PORT) : 4173;
 const HOST = process.env.HOST || '0.0.0.0';
 
+// Unset => open, exactly as the app behaved before auth existed. Set => every
+// /api/** request needs `Authorization: Bearer <token>`. /healthz stays open so
+// a container probe never needs the credential.
+const API_TOKEN = process.env.API_TOKEN || '';
+const CORS_ORIGIN = process.env.CORS_ORIGIN || '';
+const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES || 1024 * 1024);
+const LOG_REQUESTS = process.env.LOG_REQUESTS !== '0';
+
+const API_BASE = '/api/v1';
+const VERSION = require('./package.json').version;
+
 const STATUSES = ['todo', 'in_progress', 'blocked', 'done', 'cancelled'];
 const PRIORITIES = ['low', 'medium', 'high'];
+const RISK_IMPACTS = ['low', 'medium', 'high'];
+const RISK_STATUSES = ['open', 'mitigating', 'closed'];
 const DEFAULT_COLOR = '#7511e2';
+const MAX_SUBTASKS = 500;
+const MAX_SUBTASK_TEXT = 2000;
+
+// Slugs are filesystem paths, so the format is enforced everywhere a slug is
+// accepted. This is the fix for the pre-v1 `cloneFrom` hole, where an arbitrary
+// caller-supplied string was joined onto a path and read off disk.
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -28,6 +76,7 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.yaml': 'application/yaml; charset=utf-8',
 };
 
 const STATUS_LABEL = {
@@ -37,6 +86,30 @@ const STATUS_LABEL = {
   done: 'Done',
   cancelled: 'Cancelled',
 };
+
+// ---------------------------------------------------------------------------
+// Errors
+//
+// Every failure leaves the API as { error: { code, message, details? } } with a
+// matching HTTP status. `code` is the stable, machine-readable part; `message`
+// is for humans and may be reworded. Pre-v1 responses were a bare
+// { error: "string" } and the top-level catch flattened everything -- including
+// genuine server faults -- to HTTP 400.
+// ---------------------------------------------------------------------------
+
+class ApiError extends Error {
+  constructor(status, code, message, details) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+const badRequest = (code, msg, details) => new ApiError(400, code, msg, details);
+const notFound = (msg) => new ApiError(404, 'not_found', msg);
+const validationFailed = (details) =>
+  new ApiError(422, 'validation_failed', 'request body failed validation', details);
 
 // ---------------------------------------------------------------------------
 // Small string/formatting helpers
@@ -93,40 +166,231 @@ function sanitizeTags(input) {
   return out;
 }
 
-let subtaskSeq = 0;
-function nextSubtaskId() {
-  subtaskSeq += 1;
-  return 'ST' + Date.now().toString(36) + subtaskSeq.toString(36);
+// ---------------------------------------------------------------------------
+// Validation
+//
+// Collects every problem instead of failing on the first, so a client gets one
+// response listing all bad fields.
+// ---------------------------------------------------------------------------
+
+class FieldErrors {
+  constructor() {
+    this.list = [];
+  }
+  add(field, message) {
+    this.list.push({ field, message });
+    return this;
+  }
+  get ok() {
+    return this.list.length === 0;
+  }
+  throwIfAny() {
+    if (!this.ok) throw validationFailed(this.list);
+  }
+}
+
+function optionalString(errs, obj, field, { max = 10000 } = {}) {
+  if (obj[field] == null) return undefined;
+  if (typeof obj[field] !== 'string') {
+    errs.add(field, 'must be a string');
+    return undefined;
+  }
+  const v = obj[field].trim();
+  if (v.length > max) errs.add(field, 'must be at most ' + max + ' characters');
+  return v;
+}
+
+function optionalEnum(errs, obj, field, allowed) {
+  if (obj[field] == null) return undefined;
+  const v = String(obj[field]);
+  if (!allowed.includes(v)) errs.add(field, 'must be one of: ' + allowed.join(', '));
+  return v;
+}
+
+function optionalDate(errs, obj, field) {
+  if (obj[field] == null) return undefined;
+  const v = String(obj[field]).trim();
+  if (v === '') return '';
+  if (!DATE_RE.test(v)) {
+    errs.add(field, 'must be an ISO date (YYYY-MM-DD)');
+    return undefined;
+  }
+  const d = new Date(v + 'T00:00:00Z');
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v) {
+    errs.add(field, 'is not a real calendar date');
+    return undefined;
+  }
+  return v;
 }
 
 // Normalize a subtasks input into an array of { id, text, done }.
-function sanitizeSubtasks(input) {
-  if (!Array.isArray(input)) return [];
-  const out = [];
-  for (const raw of input) {
-    if (!raw) continue;
-    const text = String(raw.text == null ? '' : raw.text).trim();
-    if (!text) continue;
-    out.push({
-      id: raw.id ? String(raw.id) : nextSubtaskId(),
-      text,
-      done: !!raw.done,
-    });
+function sanitizeSubtasks(errs, input, data) {
+  if (input == null) return undefined;
+  if (!Array.isArray(input)) {
+    errs.add('subtasks', 'must be an array');
+    return undefined;
   }
+  if (input.length > MAX_SUBTASKS) {
+    errs.add('subtasks', 'must contain at most ' + MAX_SUBTASKS + ' entries');
+    return undefined;
+  }
+  const out = [];
+  const used = new Set();
+  input.forEach((raw, i) => {
+    if (!raw || typeof raw !== 'object') {
+      errs.add('subtasks[' + i + ']', 'must be an object');
+      return;
+    }
+    const text = String(raw.text == null ? '' : raw.text).trim();
+    if (!text) {
+      errs.add('subtasks[' + i + '].text', 'is required');
+      return;
+    }
+    if (text.length > MAX_SUBTASK_TEXT) {
+      errs.add('subtasks[' + i + '].text', 'must be at most ' + MAX_SUBTASK_TEXT + ' characters');
+      return;
+    }
+    let id = raw.id ? String(raw.id) : allocateId(data, 'subtask');
+    while (used.has(id)) id = allocateId(data, 'subtask');
+    used.add(id);
+    out.push({ id, text, done: !!raw.done });
+  });
   return out;
 }
 
-function nextId(items, prefix) {
-  let max = 0;
-  for (const it of items) {
-    const m = /(\d+)$/.exec(String(it.id || ''));
-    if (m) max = Math.max(max, Number(m[1]));
+// Build the full task record from a partial patch merged over `existing`.
+// Passing existing=null means "create".
+function buildTask(input, existing, data) {
+  const errs = new FieldErrors();
+  const base = existing || {
+    status: 'todo',
+    priority: 'medium',
+    owner: 'TBD',
+    notes: '',
+    tags: [],
+    subtasks: [],
+    workstream: '',
+    milestone: '',
+    due: '',
+  };
+  const t = Object.assign({}, base);
+
+  if (existing == null && input.title == null) errs.add('title', 'is required');
+  const title = optionalString(errs, input, 'title', { max: 500 });
+  if (title !== undefined) {
+    if (title === '') errs.add('title', 'must not be empty');
+    else t.title = title;
   }
-  return prefix + (max + 1);
+
+  for (const [field, max] of [['owner', 200], ['notes', 20000]]) {
+    const v = optionalString(errs, input, field, { max });
+    if (v !== undefined) t[field] = v;
+  }
+
+  const status = optionalEnum(errs, input, 'status', STATUSES);
+  if (status !== undefined) t.status = status;
+  const priority = optionalEnum(errs, input, 'priority', PRIORITIES);
+  if (priority !== undefined) t.priority = priority;
+
+  const due = optionalDate(errs, input, 'due');
+  if (due !== undefined) t.due = due;
+
+  // Referential integrity: a task may only point at a workstream/milestone that
+  // exists in this project. Pre-v1 accepted any string, so exports silently
+  // rendered dangling references.
+  for (const [field, coll, label] of [
+    ['workstream', data.workstreams, 'workstream'],
+    ['milestone', data.milestones, 'milestone'],
+  ]) {
+    if (input[field] == null) continue;
+    const v = String(input[field]).trim();
+    if (v === '') {
+      t[field] = '';
+      continue;
+    }
+    if (!coll.some((x) => x.id === v)) errs.add(field, 'no such ' + label + ' in this project: ' + v);
+    else t[field] = v;
+  }
+
+  if (input.tags != null) t.tags = sanitizeTags(input.tags);
+  const subtasks = sanitizeSubtasks(errs, input.subtasks, data);
+  if (subtasks !== undefined) t.subtasks = subtasks;
+
+  // A cancelled task must carry a reason; moving back to an active status drops
+  // it so a stale reason can't linger on a live task.
+  if (t.status === 'cancelled') {
+    const merged = input.cancelledReason != null ? input.cancelledReason : t.cancelledReason;
+    const reason = String(merged == null ? '' : merged).trim();
+    if (!reason) errs.add('cancelledReason', 'is required when status is "cancelled"');
+    else t.cancelledReason = reason;
+  } else {
+    delete t.cancelledReason;
+  }
+
+  errs.throwIfAny();
+  t.tags = Array.isArray(t.tags) ? t.tags : [];
+  t.subtasks = Array.isArray(t.subtasks) ? t.subtasks : [];
+  return t;
+}
+
+function buildRisk(input, existing) {
+  const errs = new FieldErrors();
+  const t = Object.assign({}, existing || { impact: 'medium', status: 'open', mitigation: '' });
+
+  if (existing == null && input.risk == null) errs.add('risk', 'is required');
+  const risk = optionalString(errs, input, 'risk', { max: 1000 });
+  if (risk !== undefined) {
+    if (risk === '') errs.add('risk', 'must not be empty');
+    else t.risk = risk;
+  }
+  const mitigation = optionalString(errs, input, 'mitigation', { max: 20000 });
+  if (mitigation !== undefined) t.mitigation = mitigation;
+
+  const impact = optionalEnum(errs, input, 'impact', RISK_IMPACTS);
+  if (impact !== undefined) t.impact = impact;
+  const status = optionalEnum(errs, input, 'status', RISK_STATUSES);
+  if (status !== undefined) t.status = status;
+
+  errs.throwIfAny();
+  return t;
+}
+
+function buildWorkstream(input, existing) {
+  const errs = new FieldErrors();
+  const t = Object.assign({}, existing || { owner: '', purpose: '' });
+  if (existing == null && input.name == null) errs.add('name', 'is required');
+  const name = optionalString(errs, input, 'name', { max: 300 });
+  if (name !== undefined) {
+    if (name === '') errs.add('name', 'must not be empty');
+    else t.name = name;
+  }
+  for (const [field, max] of [['owner', 200], ['purpose', 5000]]) {
+    const v = optionalString(errs, input, field, { max });
+    if (v !== undefined) t[field] = v;
+  }
+  errs.throwIfAny();
+  return t;
+}
+
+function buildMilestone(input, existing) {
+  const errs = new FieldErrors();
+  const t = Object.assign({}, existing || { target: '', exit: '' });
+  if (existing == null && input.name == null) errs.add('name', 'is required');
+  const name = optionalString(errs, input, 'name', { max: 300 });
+  if (name !== undefined) {
+    if (name === '') errs.add('name', 'must not be empty');
+    else t.name = name;
+  }
+  const target = optionalDate(errs, input, 'target');
+  if (target !== undefined) t.target = target;
+  const exit = optionalString(errs, input, 'exit', { max: 5000 });
+  if (exit !== undefined) t.exit = exit;
+  errs.throwIfAny();
+  return t;
 }
 
 // ---------------------------------------------------------------------------
-// Markdown / CSV export rendering (unchanged shape, operates on one project)
+// Markdown / CSV export rendering (byte-identical output to pre-v1)
 // ---------------------------------------------------------------------------
 
 function renderTrackerMd(data) {
@@ -267,7 +531,7 @@ function writeExportsFor(slug, data) {
 }
 
 // ---------------------------------------------------------------------------
-// Registry + per-project data access
+// Storage
 // ---------------------------------------------------------------------------
 
 function ensureDirs() {
@@ -275,439 +539,800 @@ function ensureDirs() {
   fs.mkdirSync(EXPORTS_DIR, { recursive: true });
 }
 
-function loadRegistry() {
-  if (!fs.existsSync(REGISTRY_FILE)) return [];
-  return JSON.parse(fs.readFileSync(REGISTRY_FILE, 'utf8'));
+// Atomic replace: write a sibling tmp file then rename over the target. Readers
+// therefore never see a torn file and can read without taking a lock.
+function writeFileAtomic(file, contents) {
+  const tmp = file + '.' + process.pid + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
+  fs.writeFileSync(tmp, contents);
+  try {
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) { /* best effort */ }
+    throw e;
+  }
 }
 
-function saveRegistrySync(list) {
-  fs.writeFileSync(REGISTRY_FILE, JSON.stringify(list, null, 2) + '\n');
+function assertSlug(slug) {
+  if (typeof slug !== 'string' || !SLUG_RE.test(slug) || slug.length > 100) {
+    throw badRequest('invalid_slug', 'slug must match ' + SLUG_RE.source);
+  }
+  return slug;
 }
 
 function projectFile(slug) {
-  return path.join(PROJECTS_DIR, slug + '.json');
+  return path.join(PROJECTS_DIR, assertSlug(slug) + '.json');
 }
 
-function loadProjectData(slug) {
-  return JSON.parse(fs.readFileSync(projectFile(slug), 'utf8'));
+function loadRegistry() {
+  if (!fs.existsSync(REGISTRY_FILE)) return [];
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(REGISTRY_FILE, 'utf8'));
+  } catch (e) {
+    throw new ApiError(500, 'registry_corrupt', 'data/registry.json is not valid JSON: ' + e.message);
+  }
+  return Array.isArray(raw) ? raw : [];
 }
 
-// One write queue per project slug so concurrent requests to the same
-// project never interleave, while different projects can save independently.
-const writeChains = new Map();
-
-function saveProjectData(slug, data) {
-  data.meta = data.meta || {};
-  data.meta.updatedAt = new Date().toISOString();
-  const payload = JSON.stringify(data, null, 2) + '\n';
-  const file = projectFile(slug);
-  const prior = writeChains.get(slug) || Promise.resolve();
-  const chain = prior.then(
-    () =>
-      new Promise((resolve, reject) => {
-        const tmp = file + '.' + process.pid + '.tmp';
-        fs.writeFile(tmp, payload, (err) => {
-          if (err) return reject(err);
-          fs.rename(tmp, file, (err2) => {
-            if (err2) return reject(err2);
-            try {
-              writeExportsFor(slug, data);
-            } catch (e) {
-              console.error('export write failed for ' + slug + ':', e.message);
-            }
-            resolve();
-          });
-        });
-      })
-  );
-  writeChains.set(slug, chain);
-  return chain;
+function saveRegistry(list) {
+  writeFileAtomic(REGISTRY_FILE, JSON.stringify(list, null, 2) + '\n');
 }
 
-function emptyProjectData(title) {
-  return {
-    meta: { title, subtitle: '', environment: '', updatedAt: new Date().toISOString() },
-    workstreams: [],
-    milestones: [],
-    tasks: [],
-    risks: [],
+// Highest numeric suffix across a collection, used to seed the id counters for
+// documents written before meta.seq existed.
+function maxIdSuffix(items) {
+  let max = 0;
+  for (const it of items || []) {
+    const m = /(\d+)$/.exec(String((it && it.id) || ''));
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return max;
+}
+
+// Make a project document safe to operate on: guarantee every collection is an
+// array and every id counter exists. Hand-edited files are expected (the README
+// tells you to edit the JSON), so a missing `tasks` key must not crash a route.
+function normalizeProjectData(data) {
+  const d = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+  d.meta = d.meta && typeof d.meta === 'object' ? d.meta : {};
+  for (const k of ['workstreams', 'milestones', 'tasks', 'risks']) {
+    if (!Array.isArray(d[k])) d[k] = [];
+  }
+  for (const t of d.tasks) {
+    if (!Array.isArray(t.tags)) t.tags = [];
+    if (!Array.isArray(t.subtasks)) t.subtasks = [];
+  }
+  const seq = d.meta.seq && typeof d.meta.seq === 'object' ? d.meta.seq : {};
+  const seeds = {
+    task: maxIdSuffix(d.tasks),
+    risk: maxIdSuffix(d.risks),
+    workstream: maxIdSuffix(d.workstreams),
+    milestone: maxIdSuffix(d.milestones),
+    subtask: 0,
   };
+  for (const k of Object.keys(seeds)) {
+    const n = Number(seq[k]);
+    seq[k] = Number.isFinite(n) && n >= seeds[k] ? n : seeds[k];
+  }
+  d.meta.seq = seq;
+  return d;
+}
+
+const ID_PREFIX = { task: 'T', risk: 'R', workstream: 'WS', milestone: 'M', subtask: 'ST' };
+
+// Monotonic ids. Pre-v1 derived the next id from max(existing), so deleting the
+// newest task handed its id to the next one created -- recycling an identifier
+// that an external client or MCP session may still be holding.
+function allocateId(data, kind) {
+  data.meta.seq[kind] = (Number(data.meta.seq[kind]) || 0) + 1;
+  return ID_PREFIX[kind] + data.meta.seq[kind];
+}
+
+function loadProject(slug) {
+  let raw;
+  try {
+    raw = fs.readFileSync(projectFile(slug), 'utf8');
+  } catch (e) {
+    throw new ApiError(500, 'project_data_missing', 'project "' + slug + '" is in the registry but its data file is unreadable');
+  }
+  try {
+    return normalizeProjectData(JSON.parse(raw));
+  } catch (e) {
+    throw new ApiError(500, 'project_data_corrupt', 'project "' + slug + '" data file is not valid JSON: ' + e.message);
+  }
+}
+
+function persistProject(slug, data) {
+  data.meta.updatedAt = new Date().toISOString();
+  writeFileAtomic(projectFile(slug), JSON.stringify(data, null, 2) + '\n');
+  // Exports are derived. A failure here must not fail the mutation that already
+  // committed, but it must be visible rather than silently swallowed.
+  try {
+    writeExportsFor(slug, data);
+  } catch (e) {
+    console.error('[export] write failed for ' + slug + ': ' + e.message);
+  }
+}
+
+// The project document version, surfaced as an ETag and checked by If-Match.
+function etagFor(data) {
+  const h = crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex');
+  return '"' + h.slice(0, 32) + '"';
+}
+
+// --- async locks -----------------------------------------------------------
+
+const locks = new Map();
+
+function withLock(key, fn) {
+  const prior = locks.get(key) || Promise.resolve();
+  // Run regardless of whether the previous holder resolved or rejected.
+  const result = prior.then(fn, fn);
+  // The queue itself must never hold a rejection, or every later waiter inherits it.
+  const tail = result.then(() => {}, () => {});
+  locks.set(key, tail);
+  tail.then(() => {
+    if (locks.get(key) === tail) locks.delete(key);
+  });
+  return result;
+}
+
+const withRegistry = (fn) => withLock('::registry', fn);
+
+// Serialize a read-modify-write of one project. `fn` receives the document read
+// fresh inside the lock; returning a value resolves the caller, and the document
+// is persisted only if `fn` asks for it via ctx.save().
+function withProject(slug, fn) {
+  return withLock('project:' + assertSlug(slug), async () => {
+    const data = loadProject(slug);
+    let dirty = false;
+    const ctx = { data, save: () => { dirty = true; } };
+    const out = await fn(ctx);
+    if (dirty) persistProject(slug, data);
+    return out;
+  });
 }
 
 function projectStats(slug) {
   try {
-    const data = loadProjectData(slug);
-    const tasks = data.tasks || [];
+    const data = loadProject(slug);
+    const tasks = data.tasks;
     return {
       total: tasks.length,
       done: tasks.filter((t) => t.status === 'done').length,
-      openRisks: (data.risks || []).filter((r) => r.status !== 'closed').length,
-      updatedAt: data.meta && data.meta.updatedAt,
+      openRisks: data.risks.filter((r) => r.status !== 'closed').length,
+      updatedAt: data.meta.updatedAt || null,
     };
   } catch (e) {
     return { total: 0, done: 0, openRisks: 0, updatedAt: null };
   }
 }
 
+function requireProject(slug) {
+  assertSlug(slug);
+  const registry = loadRegistry();
+  const entry = registry.find((p) => p.slug === slug);
+  if (!entry) throw notFound('no such project: ' + slug);
+  return entry;
+}
+
 // One-time migration: fold a pre-existing single-project data/project.json
-// into the new data/projects/<slug>.json + data/registry.json layout.
+// into the multi-project layout.
 function migrateLegacyIfNeeded() {
   ensureDirs();
   if (fs.existsSync(REGISTRY_FILE)) return;
   const registry = [];
   if (fs.existsSync(LEGACY_DATA_FILE)) {
     try {
-      const raw = JSON.parse(fs.readFileSync(LEGACY_DATA_FILE, 'utf8'));
-      const title = (raw.meta && raw.meta.title) || 'Project';
+      const raw = normalizeProjectData(JSON.parse(fs.readFileSync(LEGACY_DATA_FILE, 'utf8')));
+      const title = raw.meta.title || 'Project';
       const slug = slugify(title);
-      fs.writeFileSync(projectFile(slug), JSON.stringify(raw, null, 2) + '\n');
-      registry.push({
-        slug,
-        name: title,
-        color: DEFAULT_COLOR,
-        createdAt: new Date().toISOString(),
-        archived: false,
-      });
+      writeFileAtomic(projectFile(slug), JSON.stringify(raw, null, 2) + '\n');
+      registry.push({ slug, name: title, color: DEFAULT_COLOR, createdAt: new Date().toISOString(), archived: false });
       writeExportsFor(slug, raw);
-      console.log('Migrated legacy data/project.json into project "' + slug + '"');
+      console.log('[migrate] folded legacy data/project.json into project "' + slug + '"');
     } catch (e) {
-      console.error('legacy migration failed:', e.message);
+      console.error('[migrate] legacy migration failed: ' + e.message);
     }
   }
-  saveRegistrySync(registry);
+  saveRegistry(registry);
 }
 
 // ---------------------------------------------------------------------------
 // HTTP plumbing
 // ---------------------------------------------------------------------------
 
-function sendJson(res, code, obj) {
+function sendJson(res, code, obj, headers) {
   const body = JSON.stringify(obj);
-  res.writeHead(code, {
+  res.writeHead(code, Object.assign({
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
-  });
+  }, headers || {}));
   res.end(body);
+}
+
+function sendText(res, code, text, type, headers) {
+  res.writeHead(code, Object.assign({
+    'Content-Type': type,
+    'Content-Length': Buffer.byteLength(text),
+  }, headers || {}));
+  res.end(text);
+}
+
+function sendError(res, err) {
+  const status = err instanceof ApiError ? err.status : 500;
+  const code = err instanceof ApiError ? err.code : 'internal_error';
+  const message = status === 500 && !(err instanceof ApiError)
+    ? 'internal server error'
+    : err.message;
+  const payload = { error: { code, message } };
+  if (err instanceof ApiError && err.details) payload.error.details = err.details;
+  if (status === 500) console.error('[error] ' + (err && err.stack ? err.stack : err));
+  sendJson(res, status, payload, err instanceof ApiError && err.headers ? err.headers : undefined);
 }
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    let data = '';
+    const chunks = [];
     let size = 0;
+    let settled = false;
     req.on('data', (chunk) => {
+      if (settled) return;
       size += chunk.length;
-      if (size > 1e6) {
-        reject(new Error('payload too large'));
-        req.destroy();
+      if (size > MAX_BODY_BYTES) {
+        settled = true;
+        // Stop accumulating, but do NOT destroy the socket here: tearing it down
+        // before the response is written means the client sees a connection
+        // reset instead of the 413, and (with keep-alive) the next request on
+        // that pooled socket fails too. Pause instead and let the handler reply;
+        // the response carries Connection: close, so the socket is retired
+        // cleanly once the status has actually been delivered.
+        req.pause();
+        const err = new ApiError(413, 'payload_too_large', 'request body exceeds ' + MAX_BODY_BYTES + ' bytes');
+        err.headers = { Connection: 'close' };
+        reject(err);
         return;
       }
-      data += chunk;
+      chunks.push(chunk);
     });
     req.on('end', () => {
-      if (!data) return resolve({});
+      if (settled) return;
+      settled = true;
+      if (!size) return resolve({});
+      // Concatenate as Buffers, then decode once. Appending each chunk to a
+      // string instead would corrupt any multi-byte UTF-8 character that
+      // straddles a chunk boundary.
+      let parsed;
       try {
-        resolve(JSON.parse(data));
+        parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch (e) {
-        reject(new Error('invalid JSON body'));
+        return reject(badRequest('invalid_json', 'request body is not valid JSON'));
       }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return reject(badRequest('invalid_body', 'request body must be a JSON object'));
+      }
+      resolve(parsed);
     });
-    req.on('error', reject);
+    req.on('error', (e) => {
+      if (settled) return;
+      settled = true;
+      reject(e);
+    });
   });
 }
 
+// Constant-time bearer check, so a wrong token can't be recovered by timing the
+// comparison. Length is compared first because timingSafeEqual throws on a
+// length mismatch.
+function checkAuth(req) {
+  if (!API_TOKEN) return;
+  const header = req.headers['authorization'] || '';
+  const m = /^Bearer\s+(.+)$/i.exec(header);
+  if (!m) {
+    const err = new ApiError(401, 'unauthorized', 'missing Authorization: Bearer <token>');
+    err.headers = { 'WWW-Authenticate': 'Bearer realm="project-tracker"' };
+    throw err;
+  }
+  const given = Buffer.from(m[1]);
+  const want = Buffer.from(API_TOKEN);
+  if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) {
+    throw new ApiError(403, 'forbidden', 'invalid API token');
+  }
+}
+
+function corsHeaders() {
+  if (!CORS_ORIGIN) return {};
+  return {
+    'Access-Control-Allow-Origin': CORS_ORIGIN,
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, If-Match',
+    'Access-Control-Expose-Headers': 'ETag',
+    'Access-Control-Max-Age': '600',
+    'Vary': 'Origin',
+  };
+}
+
+// If-Match turns a blind overwrite into a detectable conflict: a client that
+// read version X can refuse to clobber a change made since.
+function checkIfMatch(req, data) {
+  const want = req.headers['if-match'];
+  if (!want || want === '*') return;
+  const current = etagFor(data);
+  const given = String(want).split(',').map((s) => s.trim());
+  if (!given.includes(current)) {
+    throw new ApiError(412, 'precondition_failed',
+      'If-Match does not match the current project version (' + current + '); re-read and retry');
+  }
+}
+
+function methodNotAllowed(allowed) {
+  const err = new ApiError(405, 'method_not_allowed', 'allowed: ' + allowed.join(', '));
+  err.headers = { Allow: allowed.join(', ') };
+  return err;
+}
+
 function serveStatic(req, res) {
-  let urlPath = decodeURIComponent(req.url.split('?')[0]);
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent(req.url.split('?')[0]);
+  } catch (e) {
+    return sendText(res, 400, 'Bad request', 'text/plain; charset=utf-8');
+  }
   if (urlPath === '/') urlPath = '/index.html';
-  const filePath = path.join(PUBLIC_DIR, path.normalize(urlPath));
-  if (!filePath.startsWith(PUBLIC_DIR)) {
-    res.writeHead(403);
-    return res.end('Forbidden');
+  // Resolve, then confirm containment with a trailing separator. Comparing with
+  // a bare startsWith would also accept a sibling like `<PUBLIC_DIR>-evil`.
+  const filePath = path.resolve(PUBLIC_DIR, '.' + path.posix.normalize(urlPath));
+  if (filePath !== PUBLIC_DIR && !filePath.startsWith(PUBLIC_DIR + path.sep)) {
+    return sendText(res, 403, 'Forbidden', 'text/plain; charset=utf-8');
   }
   fs.readFile(filePath, (err, buf) => {
-    if (err) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      return res.end('Not found');
-    }
-    const ext = path.extname(filePath).toLowerCase();
+    if (err) return sendText(res, 404, 'Not found', 'text/plain; charset=utf-8');
     res.writeHead(200, {
-      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+      'Content-Length': buf.length,
       'Cache-Control': 'no-cache',
     });
     res.end(buf);
   });
 }
 
-function validateTask(input, existing) {
-  const t = Object.assign({}, existing || {}, input);
-  if (!t.title || String(t.title).trim() === '') {
-    return { error: 'title is required' };
-  }
-  if (t.status && !STATUSES.includes(t.status)) {
-    return { error: 'status must be one of ' + STATUSES.join(', ') };
-  }
-  if (t.priority && !PRIORITIES.includes(t.priority)) {
-    return { error: 'priority must be one of ' + PRIORITIES.join(', ') };
-  }
-  if (t.status === 'cancelled') {
-    const reason = String(t.cancelledReason == null ? '' : t.cancelledReason).trim();
-    if (!reason) {
-      return { error: 'cancelled tasks require a reason (cancelledReason)' };
-    }
-    t.cancelledReason = reason;
-  } else {
-    // Preserve a prior reason if the task was cancelled before, but clear it
-    // once the task moves back to an active status.
-    delete t.cancelledReason;
-  }
-  t.tags = sanitizeTags(t.tags);
-  t.subtasks = sanitizeSubtasks(t.subtasks);
-  return { value: t };
+// ---------------------------------------------------------------------------
+// Route handlers
+// ---------------------------------------------------------------------------
+
+// GET /api/v1/projects[?archived=true|false]
+//
+// Returns every project by default, archived included. The `archived` filter is
+// opt-in on purpose: a list endpoint that hides rows unless you pass a flag is a
+// trap. The bundled UI relies on receiving archived entries so it can offer an
+// "Unarchive" button -- filtering them out by default would make an archived
+// project unreachable from the UI.
+async function listProjects(req, res) {
+  const registry = loadRegistry();
+  const archived = getQuery(req).get('archived');
+  const out = registry
+    .filter((p) => archived == null || archived === '' || String(Boolean(p.archived)) === archived)
+    .map((p) => Object.assign({}, p, projectStats(p.slug)));
+  sendJson(res, 200, { projects: out });
 }
 
-// ---------------------------------------------------------------------------
-// /api/projects (collection) and /api/projects/:slug (registry entry)
-// ---------------------------------------------------------------------------
-
-async function handleProjectsCollection(req, res) {
-  const registry = loadRegistry();
-
-  if (req.method === 'GET') {
-    const withStats = registry.map((p) => Object.assign({}, p, projectStats(p.slug)));
-    return sendJson(res, 200, withStats);
+// POST /api/v1/projects
+async function createProject(req, res) {
+  const body = await readBody(req);
+  const errs = new FieldErrors();
+  const name = optionalString(errs, body, 'name', { max: 300 });
+  if (body.name == null) errs.add('name', 'is required');
+  else if (name === '') errs.add('name', 'must not be empty');
+  if (body.color != null && !COLOR_RE.test(String(body.color))) {
+    errs.add('color', 'must be a hex colour like #7511e2');
   }
+  let cloneFrom;
+  if (body.cloneFrom != null) {
+    cloneFrom = String(body.cloneFrom);
+    // Validated against the registry below. Pre-v1 passed this string straight
+    // into a path join with no format check and no existence check, which let a
+    // caller read any .json file on the host and copy parts of it into a project.
+    if (!SLUG_RE.test(cloneFrom)) errs.add('cloneFrom', 'must be a valid project slug');
+  }
+  errs.throwIfAny();
 
-  if (req.method === 'POST') {
-    const body = await readBody(req);
-    const name = String(body.name || '').trim();
-    if (!name) return sendJson(res, 400, { error: 'name is required' });
-
+  const entry = await withRegistry(async () => {
+    const registry = loadRegistry();
+    if (cloneFrom && !registry.some((p) => p.slug === cloneFrom)) {
+      throw badRequest('clone_source_missing', 'no such project to clone from: ' + cloneFrom);
+    }
     const base = slugify(name);
-    const existingSlugs = new Set(registry.map((p) => p.slug));
+    const taken = new Set(registry.map((p) => p.slug));
     let slug = base;
     let i = 2;
-    while (existingSlugs.has(slug)) {
-      slug = base + '-' + i;
-      i += 1;
-    }
+    while (taken.has(slug)) slug = base + '-' + i++;
 
-    let data = emptyProjectData(name);
-    if (body.cloneFrom) {
-      try {
-        const source = loadProjectData(body.cloneFrom);
-        data.workstreams = JSON.parse(JSON.stringify(source.workstreams || []));
-        data.milestones = JSON.parse(JSON.stringify(source.milestones || []));
-      } catch (e) {
-        // Source project missing/unreadable: fall back to a blank project.
-      }
+    const data = normalizeProjectData({
+      meta: { title: name, subtitle: '', environment: '' },
+      workstreams: [],
+      milestones: [],
+      tasks: [],
+      risks: [],
+    });
+    if (cloneFrom) {
+      const source = loadProject(cloneFrom);
+      data.workstreams = JSON.parse(JSON.stringify(source.workstreams));
+      data.milestones = JSON.parse(JSON.stringify(source.milestones));
+      data.meta.seq.workstream = maxIdSuffix(data.workstreams);
+      data.meta.seq.milestone = maxIdSuffix(data.milestones);
     }
-
-    fs.writeFileSync(projectFile(slug), JSON.stringify(data, null, 2) + '\n');
-    const entry = {
-      slug,
-      name,
-      color: body.color || DEFAULT_COLOR,
-      createdAt: new Date().toISOString(),
-      archived: false,
-    };
-    registry.push(entry);
-    saveRegistrySync(registry);
+    data.meta.updatedAt = new Date().toISOString();
+    writeFileAtomic(projectFile(slug), JSON.stringify(data, null, 2) + '\n');
     try {
       writeExportsFor(slug, data);
     } catch (e) {
-      console.error('export write failed for ' + slug + ':', e.message);
+      console.error('[export] write failed for ' + slug + ': ' + e.message);
     }
-    return sendJson(res, 201, Object.assign({}, entry, projectStats(slug)));
-  }
 
-  return sendJson(res, 404, { error: 'unknown endpoint' });
+    const created = {
+      slug,
+      name,
+      color: body.color ? String(body.color) : DEFAULT_COLOR,
+      createdAt: new Date().toISOString(),
+      archived: false,
+    };
+    registry.push(created);
+    saveRegistry(registry);
+    return created;
+  });
+
+  sendJson(res, 201, Object.assign({}, entry, projectStats(entry.slug)), {
+    Location: API_BASE + '/projects/' + entry.slug,
+  });
 }
 
-async function handleProjectItem(req, res, slug) {
-  const registry = loadRegistry();
-  const idx = registry.findIndex((p) => p.slug === slug);
-  if (idx === -1) return sendJson(res, 404, { error: 'project not found' });
-
-  if (req.method === 'GET') {
-    return sendJson(res, 200, Object.assign({}, registry[idx], projectStats(slug)));
-  }
-  if (req.method === 'PATCH' || req.method === 'PUT') {
-    const body = await readBody(req);
-    const entry = registry[idx];
-    if (body.name != null && String(body.name).trim()) entry.name = String(body.name).trim();
-    if (body.color != null) entry.color = String(body.color);
-    if (body.archived != null) entry.archived = !!body.archived;
-    saveRegistrySync(registry);
-    return sendJson(res, 200, Object.assign({}, entry, projectStats(slug)));
-  }
-  if (req.method === 'DELETE') {
-    registry.splice(idx, 1);
-    saveRegistrySync(registry);
-    try {
-      fs.unlinkSync(projectFile(slug));
-    } catch (e) {
-      // Already gone; nothing to clean up.
-    }
-    try {
-      fs.rmSync(path.join(EXPORTS_DIR, slug), { recursive: true, force: true });
-    } catch (e) {
-      // Exports directory may not exist; ignore.
-    }
-    return sendJson(res, 200, { ok: true });
-  }
-  return sendJson(res, 404, { error: 'unknown endpoint' });
+// GET /api/v1/projects/:slug
+async function getProject(req, res, { slug }) {
+  const entry = requireProject(slug);
+  sendJson(res, 200, Object.assign({}, entry, projectStats(slug)));
 }
 
-// ---------------------------------------------------------------------------
-// /api/projects/:slug/:resource[/:id] — same task/risk/etc. handlers as
-// before, now scoped to a single project's data file.
-// ---------------------------------------------------------------------------
-
-async function handleProjectResource(req, res, slug, resource, id) {
-  const registry = loadRegistry();
-  if (!registry.some((p) => p.slug === slug)) {
-    return sendJson(res, 404, { error: 'project not found' });
+// PATCH /api/v1/projects/:slug
+async function updateProject(req, res, { slug }) {
+  requireProject(slug);
+  const body = await readBody(req);
+  const errs = new FieldErrors();
+  const name = optionalString(errs, body, 'name', { max: 300 });
+  if (name === '') errs.add('name', 'must not be empty');
+  if (body.color != null && !COLOR_RE.test(String(body.color))) {
+    errs.add('color', 'must be a hex colour like #7511e2');
   }
-
-  let data;
-  try {
-    data = loadProjectData(slug);
-  } catch (e) {
-    return sendJson(res, 404, { error: 'project data missing' });
+  if (body.archived != null && typeof body.archived !== 'boolean') {
+    errs.add('archived', 'must be a boolean');
   }
+  errs.throwIfAny();
 
-  if (req.method === 'GET' && resource === 'state') {
-    return sendJson(res, 200, data);
-  }
+  const entry = await withRegistry(async () => {
+    const registry = loadRegistry();
+    const idx = registry.findIndex((p) => p.slug === slug);
+    if (idx === -1) throw notFound('no such project: ' + slug);
+    if (name) registry[idx].name = name;
+    if (body.color != null) registry[idx].color = String(body.color);
+    if (body.archived != null) registry[idx].archived = !!body.archived;
+    saveRegistry(registry);
+    return registry[idx];
+  });
 
-  if (resource === 'tasks') {
-    if (req.method === 'GET' && !id) return sendJson(res, 200, data.tasks);
-    if (req.method === 'POST' && !id) {
-      const body = await readBody(req);
-      const check = validateTask(body, {
-        status: 'todo',
-        priority: 'medium',
-        owner: 'TBD',
-        notes: '',
-        tags: [],
-        subtasks: [],
-      });
-      if (check.error) return sendJson(res, 400, { error: check.error });
-      const task = check.value;
-      task.id = nextId(data.tasks, 'T');
-      data.tasks.push(task);
-      await saveProjectData(slug, data);
-      return sendJson(res, 201, task);
-    }
-    if ((req.method === 'PATCH' || req.method === 'PUT') && id) {
-      const idx = data.tasks.findIndex((t) => t.id === id);
-      if (idx === -1) return sendJson(res, 404, { error: 'task not found' });
-      const body = await readBody(req);
-      const check = validateTask(body, data.tasks[idx]);
-      if (check.error) return sendJson(res, 400, { error: check.error });
-      check.value.id = id;
-      data.tasks[idx] = check.value;
-      await saveProjectData(slug, data);
-      return sendJson(res, 200, data.tasks[idx]);
-    }
-    if (req.method === 'DELETE' && id) {
-      const idx = data.tasks.findIndex((t) => t.id === id);
-      if (idx === -1) return sendJson(res, 404, { error: 'task not found' });
-      const [removed] = data.tasks.splice(idx, 1);
-      await saveProjectData(slug, data);
-      return sendJson(res, 200, removed);
-    }
-  }
-
-  if (resource === 'risks') {
-    if (req.method === 'GET' && !id) return sendJson(res, 200, data.risks);
-    if (req.method === 'POST' && !id) {
-      const body = await readBody(req);
-      if (!body.risk || String(body.risk).trim() === '') {
-        return sendJson(res, 400, { error: 'risk is required' });
+  // Keep the project document's title in step with its registry name.
+  if (name) {
+    await withProject(slug, ({ data, save }) => {
+      if (data.meta.title !== name) {
+        data.meta.title = name;
+        save();
       }
-      const risk = {
-        id: nextId(data.risks, 'R'),
-        risk: body.risk,
-        impact: body.impact || 'medium',
-        mitigation: body.mitigation || '',
-        status: body.status || 'open',
-      };
-      data.risks.push(risk);
-      await saveProjectData(slug, data);
-      return sendJson(res, 201, risk);
+    });
+  }
+  sendJson(res, 200, Object.assign({}, entry, projectStats(slug)));
+}
+
+// DELETE /api/v1/projects/:slug
+async function deleteProject(req, res, { slug }) {
+  requireProject(slug);
+  await withRegistry(async () => {
+    const registry = loadRegistry();
+    const idx = registry.findIndex((p) => p.slug === slug);
+    if (idx === -1) throw notFound('no such project: ' + slug);
+    registry.splice(idx, 1);
+    saveRegistry(registry);
+    // Take the project lock so an in-flight mutation can't recreate the file
+    // after we remove it.
+    await withLock('project:' + slug, () => {
+      try { fs.unlinkSync(projectFile(slug)); } catch (e) { /* already gone */ }
+      try { fs.rmSync(path.join(EXPORTS_DIR, slug), { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    });
+  });
+  res.writeHead(204);
+  res.end();
+}
+
+// GET /api/v1/projects/:slug/state
+async function getState(req, res, { slug }) {
+  requireProject(slug);
+  const data = loadProject(slug);
+  sendJson(res, 200, data, { ETag: etagFor(data) });
+}
+
+// Generic collection plumbing shared by tasks/risks/workstreams/milestones.
+const COLLECTIONS = {
+  tasks: { key: 'tasks', kind: 'task', build: buildTask, label: 'task' },
+  risks: { key: 'risks', kind: 'risk', build: buildRisk, label: 'risk' },
+  workstreams: { key: 'workstreams', kind: 'workstream', build: buildWorkstream, label: 'workstream' },
+  milestones: { key: 'milestones', kind: 'milestone', build: buildMilestone, label: 'milestone' },
+};
+
+function getQuery(req) {
+  return new URL(req.url, 'http://localhost').searchParams;
+}
+
+// GET /api/v1/projects/:slug/<collection>
+async function listItems(req, res, { slug, collection }) {
+  requireProject(slug);
+  const spec = COLLECTIONS[collection];
+  const data = loadProject(slug);
+  let items = data[spec.key];
+
+  if (collection === 'tasks') {
+    const q = getQuery(req);
+    const filters = [
+      ['status', (t, v) => t.status === v],
+      ['priority', (t, v) => t.priority === v],
+      ['workstream', (t, v) => t.workstream === v],
+      ['milestone', (t, v) => t.milestone === v],
+      ['owner', (t, v) => String(t.owner || '').toLowerCase() === v.toLowerCase()],
+      ['tag', (t, v) => (t.tags || []).some((x) => x.toLowerCase() === v.toLowerCase())],
+    ];
+    for (const [param, pred] of filters) {
+      const v = q.get(param);
+      if (v != null && v !== '') items = items.filter((t) => pred(t, v));
     }
-    if ((req.method === 'PATCH' || req.method === 'PUT') && id) {
-      const idx = data.risks.findIndex((r) => r.id === id);
-      if (idx === -1) return sendJson(res, 404, { error: 'risk not found' });
-      const body = await readBody(req);
-      data.risks[idx] = Object.assign({}, data.risks[idx], body, { id });
-      await saveProjectData(slug, data);
-      return sendJson(res, 200, data.risks[idx]);
-    }
-    if (req.method === 'DELETE' && id) {
-      const idx = data.risks.findIndex((r) => r.id === id);
-      if (idx === -1) return sendJson(res, 404, { error: 'risk not found' });
-      const [removed] = data.risks.splice(idx, 1);
-      await saveProjectData(slug, data);
-      return sendJson(res, 200, removed);
+    const search = (q.get('q') || '').trim().toLowerCase();
+    if (search) {
+      items = items.filter((t) =>
+        String(t.title || '').toLowerCase().includes(search) ||
+        String(t.notes || '').toLowerCase().includes(search));
     }
   }
 
-  if (resource === 'workstreams' && req.method === 'GET') {
-    return sendJson(res, 200, data.workstreams);
-  }
-  if (resource === 'milestones' && req.method === 'GET') {
-    return sendJson(res, 200, data.milestones);
-  }
-  if (resource === 'tags' && req.method === 'GET') {
-    const set = new Set();
-    (data.tasks || []).forEach((t) => (t.tags || []).forEach((tag) => set.add(tag)));
-    return sendJson(res, 200, Array.from(set).sort((a, b) => a.localeCompare(b)));
-  }
+  const total = items.length;
+  const q = getQuery(req);
+  const limit = q.has('limit') ? Math.max(0, Math.min(1000, Number(q.get('limit')) || 0)) : null;
+  const offset = Math.max(0, Number(q.get('offset')) || 0);
+  const page = limit == null ? items.slice(offset) : items.slice(offset, offset + limit);
 
-  return sendJson(res, 404, { error: 'unknown endpoint' });
+  sendJson(res, 200, { [spec.key]: page, total, offset, limit }, { ETag: etagFor(data) });
+}
+
+// GET /api/v1/projects/:slug/<collection>/:id
+async function getItem(req, res, { slug, collection, id }) {
+  requireProject(slug);
+  const spec = COLLECTIONS[collection];
+  const data = loadProject(slug);
+  const item = data[spec.key].find((x) => x.id === id);
+  if (!item) throw notFound('no such ' + spec.label + ': ' + id);
+  sendJson(res, 200, item, { ETag: etagFor(data) });
+}
+
+// POST /api/v1/projects/:slug/<collection>
+async function createItem(req, res, { slug, collection }) {
+  requireProject(slug);
+  const spec = COLLECTIONS[collection];
+  const body = await readBody(req);
+  const item = await withProject(slug, ({ data, save }) => {
+    checkIfMatch(req, data);
+    const built = spec.build(body, null, data);
+    built.id = allocateId(data, spec.kind);
+    data[spec.key].push(built);
+    save();
+    return built;
+  });
+  sendJson(res, 201, item, {
+    Location: API_BASE + '/projects/' + slug + '/' + collection + '/' + item.id,
+  });
+}
+
+// PATCH /api/v1/projects/:slug/<collection>/:id
+async function updateItem(req, res, { slug, collection, id }) {
+  requireProject(slug);
+  const spec = COLLECTIONS[collection];
+  const body = await readBody(req);
+  const item = await withProject(slug, ({ data, save }) => {
+    checkIfMatch(req, data);
+    const idx = data[spec.key].findIndex((x) => x.id === id);
+    if (idx === -1) throw notFound('no such ' + spec.label + ': ' + id);
+    const built = spec.build(body, data[spec.key][idx], data);
+    built.id = id; // ids are server-owned and never patchable
+    data[spec.key][idx] = built;
+    save();
+    return built;
+  });
+  sendJson(res, 200, item);
+}
+
+// DELETE /api/v1/projects/:slug/<collection>/:id
+async function deleteItem(req, res, { slug, collection, id }) {
+  requireProject(slug);
+  const spec = COLLECTIONS[collection];
+  await withProject(slug, ({ data, save }) => {
+    checkIfMatch(req, data);
+    const idx = data[spec.key].findIndex((x) => x.id === id);
+    if (idx === -1) throw notFound('no such ' + spec.label + ': ' + id);
+    // Deleting a workstream/milestone would otherwise leave tasks pointing at a
+    // vanished id, which the exports render as a dangling reference.
+    if (collection === 'workstreams' || collection === 'milestones') {
+      const field = collection === 'workstreams' ? 'workstream' : 'milestone';
+      const refs = data.tasks.filter((t) => t[field] === id).map((t) => t.id);
+      if (refs.length) {
+        throw new ApiError(409, 'still_referenced',
+          spec.label + ' ' + id + ' is still referenced by ' + refs.length + ' task(s): ' + refs.join(', '));
+      }
+    }
+    data[spec.key].splice(idx, 1);
+    save();
+  });
+  res.writeHead(204);
+  res.end();
+}
+
+// GET /api/v1/projects/:slug/tags
+async function listTags(req, res, { slug }) {
+  requireProject(slug);
+  const data = loadProject(slug);
+  const set = new Set();
+  data.tasks.forEach((t) => t.tags.forEach((tag) => set.add(tag)));
+  sendJson(res, 200, { tags: Array.from(set).sort((a, b) => a.localeCompare(b)) });
+}
+
+// GET /api/v1/projects/:slug/export?format=markdown|tasks.csv|risks.csv
+async function exportProject(req, res, { slug }) {
+  requireProject(slug);
+  const format = getQuery(req).get('format') || 'markdown';
+  const data = loadProject(slug);
+  if (format === 'markdown' || format === 'md') {
+    return sendText(res, 200, renderTrackerMd(data), 'text/markdown; charset=utf-8');
+  }
+  if (format === 'tasks.csv') return sendText(res, 200, renderTasksCsv(data), 'text/csv; charset=utf-8');
+  if (format === 'risks.csv') return sendText(res, 200, renderRisksCsv(data), 'text/csv; charset=utf-8');
+  throw badRequest('invalid_format', 'format must be one of: markdown, tasks.csv, risks.csv');
+}
+
+// GET /api/v1/meta — enums and limits, so a client never hardcodes them.
+async function getMeta(req, res) {
+  sendJson(res, 200, {
+    name: 'project-tracker',
+    version: VERSION,
+    apiVersion: 'v1',
+    authRequired: Boolean(API_TOKEN),
+    taskStatuses: STATUSES,
+    taskPriorities: PRIORITIES,
+    riskImpacts: RISK_IMPACTS,
+    riskStatuses: RISK_STATUSES,
+    limits: { maxBodyBytes: MAX_BODY_BYTES },
+  });
 }
 
 // ---------------------------------------------------------------------------
-// Top-level API router: /api/projects[/...]
+// Routing table
 // ---------------------------------------------------------------------------
 
-async function handleApi(req, res, url) {
-  const parts = url.split('?')[0].split('/').filter(Boolean); // ['api', 'projects', slug?, resource?, id?]
+const COLLECTION_NAMES = Object.keys(COLLECTIONS).join('|');
 
-  if (parts[1] !== 'projects') {
-    return sendJson(res, 404, { error: 'unknown endpoint' });
+const ROUTES = [
+  { re: /^\/meta$/,                                  GET: getMeta },
+  { re: /^\/projects$/,                              GET: listProjects, POST: createProject },
+  { re: /^\/projects\/([^/]+)$/,                     params: ['slug'],
+    GET: getProject, PATCH: updateProject, DELETE: deleteProject },
+  { re: /^\/projects\/([^/]+)\/state$/,              params: ['slug'], GET: getState },
+  { re: /^\/projects\/([^/]+)\/tags$/,               params: ['slug'], GET: listTags },
+  { re: /^\/projects\/([^/]+)\/export$/,             params: ['slug'], GET: exportProject },
+  { re: new RegExp('^/projects/([^/]+)/(' + COLLECTION_NAMES + ')$'), params: ['slug', 'collection'],
+    GET: listItems, POST: createItem },
+  { re: new RegExp('^/projects/([^/]+)/(' + COLLECTION_NAMES + ')/([^/]+)$'), params: ['slug', 'collection', 'id'],
+    GET: getItem, PATCH: updateItem, DELETE: deleteItem },
+];
+
+async function handleApi(req, res, pathname) {
+  const rel = pathname.slice(API_BASE.length) || '/';
+  for (const route of ROUTES) {
+    const m = route.re.exec(rel);
+    if (!m) continue;
+    const params = {};
+    (route.params || []).forEach((name, i) => {
+      params[name] = decodeURIComponent(m[i + 1]);
+    });
+    if (params.id != null && !ID_RE.test(params.id)) {
+      throw badRequest('invalid_id', 'id must match ' + ID_RE.source);
+    }
+    const handler = route[req.method];
+    if (!handler) {
+      const allowed = ['GET', 'POST', 'PATCH', 'DELETE'].filter((mm) => route[mm]);
+      throw methodNotAllowed(allowed);
+    }
+    return handler(req, res, params);
   }
-  if (parts.length === 2) {
-    return handleProjectsCollection(req, res);
-  }
-  const slug = parts[2];
-  if (parts.length === 3) {
-    return handleProjectItem(req, res, slug);
-  }
-  const resource = parts[3];
-  const id = parts[4];
-  return handleProjectResource(req, res, slug, resource, id);
+  throw notFound('no such endpoint: ' + req.method + ' ' + pathname);
 }
+
+// ---------------------------------------------------------------------------
+// Server
+// ---------------------------------------------------------------------------
 
 const server = http.createServer((req, res) => {
-  const url = req.url || '/';
-  if (url.startsWith('/api/')) {
-    handleApi(req, res, url).catch((err) => {
-      sendJson(res, 400, { error: err.message || 'bad request' });
+  const started = process.hrtime.bigint();
+  const pathname = (req.url || '/').split('?')[0];
+
+  if (LOG_REQUESTS && pathname !== '/healthz') {
+    res.on('finish', () => {
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      console.log(`${req.method} ${pathname} -> ${res.statusCode} ${ms.toFixed(1)}ms`);
     });
+  }
+
+  const cors = corsHeaders();
+  for (const [k, v] of Object.entries(cors)) res.setHeader(k, v);
+  if (req.method === 'OPTIONS' && CORS_ORIGIN) {
+    res.writeHead(204);
+    return res.end();
+  }
+
+  // Liveness only: deliberately does not read or parse any project data, so a
+  // corrupt document can't make the container look dead.
+  if (pathname === '/healthz') {
+    return sendJson(res, 200, { status: 'ok', version: VERSION, uptime: Math.round(process.uptime()) });
+  }
+
+  if (pathname === '/openapi.yaml') {
+    return fs.readFile(OPENAPI_FILE, (err, buf) => {
+      if (err) return sendText(res, 404, 'Not found', 'text/plain; charset=utf-8');
+      res.writeHead(200, {
+        'Content-Type': MIME['.yaml'],
+        'Content-Length': buf.length,
+        'Cache-Control': 'no-cache',
+      });
+      res.end(buf);
+    });
+  }
+
+  if (pathname === API_BASE || pathname.startsWith(API_BASE + '/')) {
+    Promise.resolve()
+      .then(() => checkAuth(req))
+      .then(() => handleApi(req, res, pathname))
+      .catch((err) => sendError(res, err));
     return;
   }
+
+  // The unversioned surface is gone; say so instead of returning a bare 404.
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return sendError(res, new ApiError(404, 'unversioned_api_removed',
+      'the unversioned /api/* surface was replaced by ' + API_BASE +
+      '; see /openapi.yaml or docs/api.md'));
+  }
+
   serveStatic(req, res);
 });
 
-server.listen(PORT, HOST, () => {
+if (require.main === module) {
   migrateLegacyIfNeeded();
   try {
-    loadRegistry().forEach((p) => writeExportsFor(p.slug, loadProjectData(p.slug)));
+    loadRegistry().forEach((p) => {
+      try {
+        writeExportsFor(p.slug, loadProject(p.slug));
+      } catch (e) {
+        console.error('[export] initial write failed for ' + p.slug + ': ' + e.message);
+      }
+    });
   } catch (e) {
-    console.error('initial export write failed:', e.message);
+    console.error('[export] initial pass failed: ' + e.message);
   }
-  console.log('Project tracker listening on http://' + HOST + ':' + PORT);
-  console.log('Projects directory: ' + PROJECTS_DIR);
-});
+  server.listen(PORT, HOST, () => {
+    console.log('Project tracker ' + VERSION + ' listening on http://' + HOST + ':' + PORT);
+    console.log('API base: ' + API_BASE + '   auth: ' + (API_TOKEN ? 'bearer token required' : 'open'));
+    console.log('Projects directory: ' + PROJECTS_DIR);
+  });
+}
+
+module.exports = { server, migrateLegacyIfNeeded };

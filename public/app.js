@@ -80,9 +80,18 @@ async function api(method, path, body) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
-  const res = await fetch('/api/' + path, opts);
+  const res = await fetch('/api/v1/' + path, opts);
+  // 204 (DELETE) has no body, so tolerate an unparseable response.
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) {
+    // v1 error envelope: { error: { code, message, details? } }. Field-level
+    // validation problems are appended so the user sees which input was wrong.
+    const e = data.error || {};
+    const detail = Array.isArray(e.details) && e.details.length
+      ? ' (' + e.details.map((d) => d.field + ': ' + d.message).join('; ') + ')'
+      : '';
+    throw new Error((e.message || res.statusText) + detail);
+  }
   return data;
 }
 
@@ -218,7 +227,8 @@ function setTheme(theme) {
 
 // ---- Project switching & management ----
 async function loadProjects() {
-  PROJECTS = await api('GET', 'projects');
+  // v1 wraps collections in an envelope: { projects: [...] }.
+  PROJECTS = (await api('GET', 'projects')).projects;
 }
 
 function renderProjectSwitcher() {

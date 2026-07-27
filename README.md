@@ -11,6 +11,10 @@ Node 18+. No `npm install`, no database, no external services.
   requires a reason).
 - Data persisted to plain JSON files; human-readable Markdown / CSV exports
   regenerated on every save.
+- Documented, versioned HTTP API at `/api/v1` — see **[docs/api.md](docs/api.md)**
+  and **[openapi.yaml](openapi.yaml)**.
+- Optional bearer-token auth, ETag/`If-Match` optimistic concurrency.
+- An **[MCP server](mcp/)** so agents can drive the tracker.
 
 ## Run it
 
@@ -38,6 +42,10 @@ exports/
     risks.csv
 public/                           # static UI (index.html, app.js, styles.css, brand assets)
 server.js                         # HTTP server + API
+openapi.yaml                      # API spec; also served at GET /openapi.yaml
+docs/api.md                       # API reference
+test/                             # API test suite (node --test)
+mcp/                              # MCP server for agents (the only npm deps)
 ```
 
 `data/` is the durable state. `exports/` is derived and safe to delete; it will be
@@ -53,21 +61,33 @@ rewritten on the next save. Both directories are created on first run.
 
 ## API surface
 
-All endpoints are under `/api/projects`. Responses are JSON.
+Everything lives under **`/api/v1`**. The full reference is
+**[docs/api.md](docs/api.md)**; the machine-readable spec is
+**[openapi.yaml](openapi.yaml)**, which a running instance also serves at
+`GET /openapi.yaml`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET`    | `/api/projects` | List projects with stats (`total`, `done`, `openRisks`, `updatedAt`). |
-| `POST`   | `/api/projects` | Create a project. Body: `{ name, color?, cloneFrom? }`. `cloneFrom` copies workstreams+milestones from another project. |
-| `GET`    | `/api/projects/:slug` | Get one project's registry entry. |
-| `PATCH`  | `/api/projects/:slug` | Rename / recolor / archive. Body: `{ name?, color?, archived? }`. |
-| `DELETE` | `/api/projects/:slug` | Delete project and its exports. |
-| `GET`    | `/api/projects/:slug/state` | Full project state, used by the UI. |
-| `GET/POST/PATCH/DELETE` | `/api/projects/:slug/tasks[/:id]` | CRUD on tasks. |
-| `GET/POST/PATCH/DELETE` | `/api/projects/:slug/risks[/:id]` | CRUD on risks. |
-| `GET`    | `/api/projects/:slug/workstreams` | List workstreams (currently seeded via cloning; edited in the JSON). |
-| `GET`    | `/api/projects/:slug/milestones` | List milestones. |
-| `GET`    | `/api/projects/:slug/tags` | Distinct tags across the project. |
+| `GET` | `/healthz` | Liveness. Open even when auth is on; reads no project data. |
+| `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
+| `GET/POST` | `/api/v1/projects` | List (with stats) / create. |
+| `GET/PATCH/DELETE` | `/api/v1/projects/:slug` | Registry entry; rename/recolour/archive; delete. |
+| `GET` | `/api/v1/projects/:slug/state` | The whole project document, with an `ETag`. |
+| `GET/POST` | `/api/v1/projects/:slug/<coll>` | List (filter, search, paginate) / create. |
+| `GET/PATCH/DELETE` | `/api/v1/projects/:slug/<coll>/:id` | Read / partial update / delete. |
+| `GET` | `/api/v1/projects/:slug/tags` | Distinct tags across the project. |
+| `GET` | `/api/v1/projects/:slug/export` | `?format=markdown\|tasks.csv\|risks.csv`. |
+
+`<coll>` is `tasks`, `risks`, `workstreams` or `milestones` — all four have the
+same CRUD shape. There is no `PUT`; `PATCH` is always partial.
+
+Errors are always `{ "error": { "code", "message", "details"? } }`, where `code`
+is stable and `details` lists every invalid field on a `422`.
+
+> **Upgrading:** the earlier unversioned `/api/*` surface has been removed and now
+> returns `404 unversioned_api_removed`. Collections are wrapped in an envelope
+> (`{ "projects": [...] }` rather than a bare array) and `DELETE` returns `204`.
+> See [the migration table](docs/api.md#migrating-from-the-unversioned-api).
 
 ### Task shape
 
@@ -93,14 +113,45 @@ back to an active status.
 
 ### Workstreams and milestones
 
-Workstreams and milestones are not currently edited from the UI. Two ways to
-manage them:
+They use short ids (`WS1`, `M2`, ...) that tasks reference. Three ways to manage
+them:
 
-- **Clone at project creation.** Pass `cloneFrom: "<slug>"` when creating a
-  project to inherit its workstream and milestone structure (empty tasks / risks).
+- **The API.** Full CRUD at `/api/v1/projects/:slug/workstreams` and
+  `.../milestones`. This is the way; the UI does not yet edit them.
+- **Clone at project creation.** Pass `cloneFrom: "<slug>"` to inherit another
+  project's workstream and milestone structure (with empty tasks / risks).
 - **Edit the JSON.** Stop the server, edit `data/projects/<slug>.json`, restart.
-  The `workstreams` and `milestones` arrays use short IDs (`WS1`, `M2`, ...) that
-  tasks reference.
+  Still supported — the server tolerates a hand-edited document with whole
+  collections missing.
+
+A task may only reference a workstream or milestone that exists in the same
+project, and deleting one that tasks still point at is refused with
+`409 still_referenced`. That keeps the exports free of dangling references.
+
+## Agents (MCP)
+
+[`mcp/`](mcp/) is an MCP server that exposes the API as 25 tools, so an agent can
+read and edit projects, tasks, risks, workstreams and milestones. It talks to the
+tracker over HTTP and holds no data of its own.
+
+```sh
+cd mcp && npm install
+TRACKER_URL=http://localhost:4173 node index.js    # stdio transport
+```
+
+See [mcp/README.md](mcp/README.md) for client configuration. This is the only part
+of the repo with dependencies — the tracker server itself stays zero-dependency.
+
+## Tests
+
+```sh
+npm test            # API suite  (node --test, no dependencies)
+cd mcp && npm test  # MCP suite  (needs npm install first)
+```
+
+The API suite spawns real server processes against scratch directories under
+`os.tmpdir()`, so it never touches your `data/`. The MCP suite additionally drives
+a real stdio session — nothing is mocked.
 
 ## Deployment
 
@@ -134,17 +185,14 @@ If you want TLS or a public hostname, front it with `nginx`, `caddy`, or
 
 `node:20-alpine` (or any Node 18+ base) is sufficient. Something like:
 
-```dockerfile
-FROM node:20-alpine
-WORKDIR /app
-COPY server.js package.json ./
-COPY public ./public
-EXPOSE 4173
-CMD ["node", "server.js"]
-```
+See the bundled [`Dockerfile`](Dockerfile). Note it copies `openapi.yaml` as well
+as the code — the server serves that file at `GET /openapi.yaml`, so leaving it
+out makes the spec endpoint 404.
 
 Mount `/app/data` as a volume so state persists across restarts. `exports/` is
-regenerated and does not need to be mounted.
+regenerated and does not need to be mounted. The image's `HEALTHCHECK` uses
+`GET /healthz`, which is open even when `API_TOKEN` is set and reads no project
+data — so a corrupt project file can't make the container look dead.
 
 ## Environment variables
 
@@ -152,8 +200,14 @@ regenerated and does not need to be mounted.
 |---|---|---|
 | `PORT` | `4173` | Listening port. |
 | `HOST` | `0.0.0.0` | Listening interface. |
+| `API_TOKEN` | *(unset)* | Set to require `Authorization: Bearer <token>` on `/api/v1/**`. Unset = open, as before. `GET /healthz` stays open either way. |
+| `CORS_ORIGIN` | *(unset)* | Set to enable CORS for that one origin and answer preflights. Off by default; the bundled UI is same-origin. |
+| `MAX_BODY_BYTES` | `1048576` | Request body ceiling; over it returns `413`. |
+| `LOG_REQUESTS` | `1` | `0` silences the per-request log line (`/healthz` is never logged). |
+| `DATA_DIR` | `./data` | Durable state. Override mainly for tests. |
+| `EXPORTS_DIR` | `./exports` | Derived output. Override mainly for tests. |
 
-There are no other secrets or configuration.
+`API_TOKEN` is the only secret. There is no other configuration.
 
 ## Backing up
 

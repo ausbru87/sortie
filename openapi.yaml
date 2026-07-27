@@ -1,0 +1,974 @@
+openapi: 3.1.0
+
+info:
+  title: Project Tracker API
+  version: "1.0.0"
+  summary: Self-hosted, zero-dependency multi-project task tracker.
+  description: |
+    HTTP API for the project tracker. Served by `server.js` at `/api/v1`, and
+    served as this file at `GET /openapi.yaml` by the running instance.
+
+    ## Concurrency
+
+    A **project document** (tasks + risks + workstreams + milestones + meta) is
+    the unit of atomicity. Every mutation is serialized per project, so
+    concurrent writes cannot lose each other.
+
+    Responses that read a project carry an `ETag` representing the version of the
+    whole project document. Send it back as `If-Match` on a mutation to get
+    optimistic concurrency: if anything else changed the project in between, the
+    request fails with `412 precondition_failed` instead of silently clobbering.
+    `If-Match: *` always matches. Omitting `If-Match` means last-write-wins.
+
+    ## Identifiers
+
+    Ids (`T1`, `R2`, `WS3`, `M4`, `ST5`) are allocated by the server, are
+    monotonic per project, and are never reused after a delete. They are not
+    patchable — `id` in a request body is ignored.
+
+    ## Authentication
+
+    If the server is started with `API_TOKEN` set, every `/api/v1/**` request
+    requires `Authorization: Bearer <token>`. If it is unset the API is open.
+    `GET /healthz` is always open so a container probe needs no credential.
+    Check `authRequired` on `GET /api/v1/meta` to discover which mode is active.
+
+    ## Errors
+
+    Every failure returns `{ "error": { "code", "message", "details"? } }`.
+    `code` is stable and machine-readable; `message` is for humans. `details` is
+    present on `422` and lists every field that failed, not just the first.
+
+servers:
+  - url: /api/v1
+    description: Relative to the running instance.
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: meta
+  - name: projects
+  - name: tasks
+  - name: risks
+  - name: workstreams
+  - name: milestones
+
+paths:
+  /meta:
+    get:
+      tags: [meta]
+      operationId: getMeta
+      summary: Server capabilities and enum values.
+      description: |
+        Lets a client discover the valid enum values and whether auth is on,
+        instead of hardcoding them.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Meta" }
+
+  /projects:
+    get:
+      tags: [projects]
+      operationId: listProjects
+      summary: List projects with rollup stats.
+      parameters:
+        - name: archived
+          in: query
+          description: |
+            Omit to return every project (the default). `true` returns only
+            archived projects, `false` only active ones.
+          schema: { type: string, enum: ["true", "false"] }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects]
+                properties:
+                  projects:
+                    type: array
+                    items: { $ref: "#/components/schemas/ProjectSummary" }
+    post:
+      tags: [projects]
+      operationId: createProject
+      summary: Create a project.
+      description: |
+        The slug is derived from `name`; a numeric suffix is appended if that
+        slug is taken. `cloneFrom` copies the workstream and milestone structure
+        of an existing project (not its tasks or risks).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 300 }
+                color:
+                  type: string
+                  pattern: "^#[0-9a-fA-F]{6}$"
+                  default: "#7511e2"
+                cloneFrom:
+                  type: string
+                  description: Slug of an existing project to copy structure from.
+      responses:
+        "201":
+          description: Created
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectSummary" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /projects/{slug}:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+    get:
+      tags: [projects]
+      operationId: getProject
+      summary: Get one project's registry entry and stats.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectSummary" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [projects]
+      operationId: updateProject
+      summary: Rename, recolour or archive a project.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 300 }
+                color: { type: string, pattern: "^#[0-9a-fA-F]{6}$" }
+                archived: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectSummary" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [projects]
+      operationId: deleteProject
+      summary: Delete a project, its data file and its exports.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /projects/{slug}/state:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+    get:
+      tags: [projects]
+      operationId: getProjectState
+      summary: The entire project document.
+      description: |
+        One request returning everything the UI needs. The `ETag` is the project
+        document version — pass it as `If-Match` on subsequent mutations.
+      responses:
+        "200":
+          description: OK
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectState" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /projects/{slug}/tags:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+    get:
+      tags: [tasks]
+      operationId: listTags
+      summary: Distinct tags used by this project's tasks.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tags]
+                properties:
+                  tags: { type: array, items: { type: string } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /projects/{slug}/export:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+    get:
+      tags: [projects]
+      operationId: exportProject
+      summary: Render the project as Markdown or CSV.
+      description: |
+        The same content written to `exports/<slug>/` on every save, produced on
+        demand. Returns text, not JSON.
+      parameters:
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [markdown, tasks.csv, risks.csv]
+            default: markdown
+      responses:
+        "200":
+          description: OK
+          content:
+            text/markdown: { schema: { type: string } }
+            text/csv: { schema: { type: string } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /projects/{slug}/tasks:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+    get:
+      tags: [tasks]
+      operationId: listTasks
+      summary: List tasks, with filtering, search and pagination.
+      description: |
+        All filters combine with AND. `total` in the response is the count
+        **after** filtering and **before** pagination.
+      parameters:
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/TaskStatus" }
+        - name: priority
+          in: query
+          schema: { $ref: "#/components/schemas/Priority" }
+        - name: workstream
+          in: query
+          schema: { type: string }
+        - name: milestone
+          in: query
+          schema: { type: string }
+        - name: owner
+          in: query
+          description: Case-insensitive exact match.
+          schema: { type: string }
+        - name: tag
+          in: query
+          description: Case-insensitive; matches if the task carries this tag.
+          schema: { type: string }
+        - name: q
+          in: query
+          description: Case-insensitive substring search over title and notes.
+          schema: { type: string }
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: OK
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    required: [tasks]
+                    properties:
+                      tasks:
+                        type: array
+                        items: { $ref: "#/components/schemas/Task" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [tasks]
+      operationId: createTask
+      summary: Create a task.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TaskInput" }
+      responses:
+        "201":
+          description: Created
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /projects/{slug}/tasks/{id}:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [tasks]
+      operationId: getTask
+      summary: Get one task.
+      responses:
+        "200":
+          description: OK
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [tasks]
+      operationId: updateTask
+      summary: Partially update a task.
+      description: |
+        Only the supplied fields change. Setting `status` to `cancelled` requires
+        `cancelledReason`; moving off `cancelled` clears it automatically.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TaskInput" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [tasks]
+      operationId: deleteTask
+      summary: Delete a task.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+
+  /projects/{slug}/risks:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+    get:
+      tags: [risks]
+      operationId: listRisks
+      summary: List risks.
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: OK
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    required: [risks]
+                    properties:
+                      risks:
+                        type: array
+                        items: { $ref: "#/components/schemas/Risk" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [risks]
+      operationId: createRisk
+      summary: Create a risk.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RiskInput" }
+      responses:
+        "201":
+          description: Created
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Risk" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /projects/{slug}/risks/{id}:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [risks]
+      operationId: getRisk
+      summary: Get one risk.
+      responses:
+        "200":
+          description: OK
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Risk" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [risks]
+      operationId: updateRisk
+      description: |
+        Validated the same way as create. Pre-v1 merged the request body into the
+        stored risk with no validation at all, so any field and any value stuck.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RiskInput" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Risk" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [risks]
+      operationId: deleteRisk
+      summary: Delete a risk.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+
+  /projects/{slug}/workstreams:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+    get:
+      tags: [workstreams]
+      operationId: listWorkstreams
+      summary: List workstreams.
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: OK
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    required: [workstreams]
+                    properties:
+                      workstreams:
+                        type: array
+                        items: { $ref: "#/components/schemas/Workstream" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [workstreams]
+      operationId: createWorkstream
+      summary: Create a workstream.
+      description: |
+        New in v1. Before this, workstreams could only be created by cloning
+        another project or by stopping the server and editing the JSON by hand.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkstreamInput" }
+      responses:
+        "201":
+          description: Created
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workstream" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /projects/{slug}/workstreams/{id}:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [workstreams]
+      operationId: getWorkstream
+      summary: Get one workstream.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workstream" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [workstreams]
+      operationId: updateWorkstream
+      summary: Partially update a workstream.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkstreamInput" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workstream" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [workstreams]
+      operationId: deleteWorkstream
+      description: |
+        Refuses with `409 still_referenced` if any task still points at this
+        workstream, rather than leaving dangling references in the exports.
+        Reassign or clear those tasks first.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+
+  /projects/{slug}/milestones:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+    get:
+      tags: [milestones]
+      operationId: listMilestones
+      summary: List milestones.
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: OK
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    required: [milestones]
+                    properties:
+                      milestones:
+                        type: array
+                        items: { $ref: "#/components/schemas/Milestone" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [milestones]
+      operationId: createMilestone
+      description: New in v1, same rationale as workstreams.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MilestoneInput" }
+      responses:
+        "201":
+          description: Created
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Milestone" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /projects/{slug}/milestones/{id}:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [milestones]
+      operationId: getMilestone
+      summary: Get one milestone.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Milestone" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [milestones]
+      operationId: updateMilestone
+      summary: Partially update a milestone.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MilestoneInput" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Milestone" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [milestones]
+      operationId: deleteMilestone
+      description: Same `409 still_referenced` guard as workstreams.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Required only when the server is started with `API_TOKEN` set.
+
+  parameters:
+    slug:
+      name: slug
+      in: path
+      required: true
+      description: Project slug.
+      schema: { type: string, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$" }
+    id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }
+    ifMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: |
+        Project document ETag from a previous read. The mutation is rejected with
+        `412` if the project changed since. `*` always matches.
+      schema: { type: string }
+    limit:
+      name: limit
+      in: query
+      description: Omit for no limit. Capped at 1000.
+      schema: { type: integer, minimum: 0, maximum: 1000 }
+    offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+
+  headers:
+    ETag:
+      description: Version of the whole project document.
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: Malformed request.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing or malformed bearer token.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: No such project or item.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: The request conflicts with current state.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PreconditionFailed:
+      description: "`If-Match` did not match the current project version."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ValidationFailed:
+      description: The body was well-formed JSON but failed validation.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            multipleFields:
+              value:
+                error:
+                  code: validation_failed
+                  message: request body failed validation
+                  details:
+                    - field: status
+                      message: "must be one of: todo, in_progress, blocked, done, cancelled"
+                    - field: due
+                      message: is not a real calendar date
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable, machine-readable.
+              examples:
+                - not_found
+                - validation_failed
+                - precondition_failed
+                - still_referenced
+                - unauthorized
+                - forbidden
+                - invalid_slug
+                - invalid_json
+                - payload_too_large
+                - method_not_allowed
+            message: { type: string }
+            details:
+              type: array
+              items:
+                type: object
+                required: [field, message]
+                properties:
+                  field: { type: string }
+                  message: { type: string }
+
+    Page:
+      type: object
+      required: [total, offset, limit]
+      properties:
+        total:
+          type: integer
+          description: Count after filtering, before pagination.
+        offset: { type: integer }
+        limit:
+          type: [integer, "null"]
+          description: Null when unlimited.
+
+    Meta:
+      type: object
+      properties:
+        name: { type: string }
+        version: { type: string }
+        apiVersion: { type: string, const: v1 }
+        authRequired: { type: boolean }
+        taskStatuses: { type: array, items: { type: string } }
+        taskPriorities: { type: array, items: { type: string } }
+        riskImpacts: { type: array, items: { type: string } }
+        riskStatuses: { type: array, items: { type: string } }
+        limits:
+          type: object
+          properties:
+            maxBodyBytes: { type: integer }
+
+    TaskStatus:
+      type: string
+      enum: [todo, in_progress, blocked, done, cancelled]
+    Priority:
+      type: string
+      enum: [low, medium, high]
+    RiskStatus:
+      type: string
+      enum: [open, mitigating, closed]
+
+    ProjectSummary:
+      type: object
+      required: [slug, name, archived]
+      properties:
+        slug: { type: string }
+        name: { type: string }
+        color: { type: string }
+        createdAt: { type: string, format: date-time }
+        archived: { type: boolean }
+        total: { type: integer, description: Task count. }
+        done: { type: integer, description: Tasks with status done. }
+        openRisks: { type: integer, description: Risks not closed. }
+        updatedAt: { type: [string, "null"], format: date-time }
+
+    ProjectState:
+      type: object
+      required: [meta, workstreams, milestones, tasks, risks]
+      properties:
+        meta:
+          type: object
+          properties:
+            title: { type: string }
+            subtitle: { type: string }
+            environment: { type: string }
+            updatedAt: { type: string, format: date-time }
+            seq:
+              type: object
+              description: Server-owned id counters. Do not edit.
+        workstreams:
+          type: array
+          items: { $ref: "#/components/schemas/Workstream" }
+        milestones:
+          type: array
+          items: { $ref: "#/components/schemas/Milestone" }
+        tasks:
+          type: array
+          items: { $ref: "#/components/schemas/Task" }
+        risks:
+          type: array
+          items: { $ref: "#/components/schemas/Risk" }
+
+    Subtask:
+      type: object
+      required: [id, text, done]
+      properties:
+        id: { type: string, readOnly: true }
+        text: { type: string }
+        done: { type: boolean }
+
+    Task:
+      type: object
+      required: [id, title, status, priority]
+      properties:
+        id: { type: string, readOnly: true, examples: ["T12"] }
+        title: { type: string, maxLength: 500 }
+        workstream:
+          type: string
+          description: Id of a workstream in this project, or "".
+        milestone:
+          type: string
+          description: Id of a milestone in this project, or "".
+        owner: { type: string, maxLength: 200 }
+        due:
+          type: string
+          description: ISO date (YYYY-MM-DD), or "".
+        priority: { $ref: "#/components/schemas/Priority" }
+        status: { $ref: "#/components/schemas/TaskStatus" }
+        cancelledReason:
+          type: string
+          description: Present only while status is cancelled; required then.
+        notes: { type: string, description: Markdown. }
+        tags:
+          type: array
+          items: { type: string }
+        subtasks:
+          type: array
+          items: { $ref: "#/components/schemas/Subtask" }
+
+    TaskInput:
+      type: object
+      description: |
+        All fields optional on PATCH. `title` is required on create. `id` is
+        ignored. Tags may also be given as a comma-separated string.
+      properties:
+        title: { type: string, maxLength: 500 }
+        workstream: { type: string }
+        milestone: { type: string }
+        owner: { type: string, maxLength: 200 }
+        due: { type: string }
+        priority: { $ref: "#/components/schemas/Priority" }
+        status: { $ref: "#/components/schemas/TaskStatus" }
+        cancelledReason: { type: string }
+        notes: { type: string, maxLength: 20000 }
+        tags:
+          oneOf:
+            - type: array
+              items: { type: string }
+            - type: string
+        subtasks:
+          type: array
+          items:
+            type: object
+            required: [text]
+            properties:
+              id: { type: string }
+              text: { type: string }
+              done: { type: boolean }
+
+    Risk:
+      type: object
+      required: [id, risk, impact, status]
+      properties:
+        id: { type: string, readOnly: true, examples: ["R3"] }
+        risk: { type: string, maxLength: 1000 }
+        impact: { $ref: "#/components/schemas/Priority" }
+        status: { $ref: "#/components/schemas/RiskStatus" }
+        mitigation: { type: string }
+
+    RiskInput:
+      type: object
+      description: "`risk` is required on create; all fields optional on PATCH."
+      properties:
+        risk: { type: string, maxLength: 1000 }
+        impact: { $ref: "#/components/schemas/Priority" }
+        status: { $ref: "#/components/schemas/RiskStatus" }
+        mitigation: { type: string, maxLength: 20000 }
+
+    Workstream:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, readOnly: true, examples: ["WS4"] }
+        name: { type: string, maxLength: 300 }
+        owner: { type: string, maxLength: 200 }
+        purpose: { type: string, maxLength: 5000 }
+
+    WorkstreamInput:
+      type: object
+      description: "`name` is required on create; all fields optional on PATCH."
+      properties:
+        name: { type: string, maxLength: 300 }
+        owner: { type: string, maxLength: 200 }
+        purpose: { type: string, maxLength: 5000 }
+
+    Milestone:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, readOnly: true, examples: ["M2"] }
+        name: { type: string, maxLength: 300 }
+        target:
+          type: string
+          description: ISO date (YYYY-MM-DD), or "".
+        exit: { type: string, description: Exit criteria. }
+
+    MilestoneInput:
+      type: object
+      description: "`name` is required on create; all fields optional on PATCH."
+      properties:
+        name: { type: string, maxLength: 300 }
+        target: { type: string }
+        exit: { type: string, maxLength: 5000 }

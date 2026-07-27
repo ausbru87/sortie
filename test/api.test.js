@@ -1,0 +1,864 @@
+'use strict';
+
+// API v1 test suite. Zero dependencies: node:test + global fetch only.
+//
+//   npm test          (node --test test/)
+//
+// Each test file spawns real server processes against scratch data directories
+// under os.tmpdir(), so nothing here touches the working tree's data/ or
+// exports/. Several tests are named for the specific pre-v1 defect they pin.
+
+const { test, before, after, describe } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const net = require('node:net');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const SERVER = path.join(__dirname, '..', 'server.js');
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+const SEED_PROJECT = {
+  meta: { title: 'Seed Project', subtitle: '', environment: 'test' },
+  workstreams: [
+    { id: 'WS1', name: 'Platform', owner: 'Austen', purpose: 'base' },
+    { id: 'WS2', name: 'Docs', owner: '', purpose: '' },
+  ],
+  milestones: [{ id: 'M1', name: 'Alpha', target: '2026-08-01', exit: 'demo works' }],
+  tasks: [
+    { id: 'T1', title: 'First', workstream: 'WS1', milestone: 'M1', owner: 'Austen', due: '2026-08-01', priority: 'high', status: 'todo', notes: 'n', tags: ['alpha'], subtasks: [] },
+    { id: 'T2', title: 'Second', workstream: 'WS2', milestone: '', owner: 'Other', due: '', priority: 'low', status: 'done', notes: '', tags: ['beta', 'alpha'], subtasks: [] },
+  ],
+  risks: [{ id: 'R1', risk: 'Only risk', impact: 'high', status: 'open', mitigation: 'none' }],
+};
+
+// Spawn a server on its own port + scratch dirs. Returns a small client bound to it.
+async function startServer(env = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-test-'));
+  fs.mkdirSync(path.join(dir, 'data', 'projects'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'data', 'registry.json'),
+    JSON.stringify([{ slug: 'seed', name: 'Seed Project', color: '#7511e2', createdAt: new Date().toISOString(), archived: false }], null, 2)
+  );
+  fs.writeFileSync(path.join(dir, 'data', 'projects', 'seed.json'), JSON.stringify(SEED_PROJECT, null, 2));
+
+  const port = await freePort();
+  const child = spawn(process.execPath, [SERVER], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      DATA_DIR: path.join(dir, 'data'),
+      EXPORTS_DIR: path.join(dir, 'exports'),
+      LOG_REQUESTS: '0',
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+
+  const base = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}: ${stderr}`);
+    try {
+      const r = await fetch(`${base}/healthz`);
+      if (r.ok) break;
+    } catch (_) { /* not up yet */ }
+    if (Date.now() > deadline) throw new Error(`server did not start: ${stderr}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+
+  const token = env.API_TOKEN;
+  async function req(method, p, body, headers = {}) {
+    const h = { ...headers };
+    if (token && !('Authorization' in h)) h.Authorization = `Bearer ${token}`;
+    if (body !== undefined) h['Content-Type'] = 'application/json';
+    const res = await fetch(base + p, {
+      method,
+      headers: h,
+      body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body)),
+    });
+    const text = await res.text();
+    let json;
+    try { json = text ? JSON.parse(text) : undefined; } catch (_) { json = undefined; }
+    return { status: res.status, headers: res.headers, body: json, text };
+  }
+
+  return {
+    base, dir, child, req,
+    api: (m, p, b, h) => req(m, '/api/v1' + p, b, h),
+    stop() {
+      child.kill('SIGKILL');
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) { /* best effort */ }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+
+describe('service basics', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('GET /healthz does not touch project data', async () => {
+    // Corrupt the project file: liveness must still report ok, because a probe
+    // failing on bad data would make the container look dead.
+    const f = path.join(s.dir, 'data', 'projects', 'seed.json');
+    const good = fs.readFileSync(f);
+    fs.writeFileSync(f, '{ this is not json');
+    const r = await s.req('GET', '/healthz');
+    fs.writeFileSync(f, good);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.status, 'ok');
+  });
+
+  test('GET /api/v1/meta advertises enums and auth mode', async () => {
+    const r = await s.api('GET', '/meta');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.apiVersion, 'v1');
+    assert.equal(r.body.authRequired, false);
+    assert.deepEqual(r.body.taskStatuses, ['todo', 'in_progress', 'blocked', 'done', 'cancelled']);
+    assert.deepEqual(r.body.riskStatuses, ['open', 'mitigating', 'closed']);
+  });
+
+  test('GET /openapi.yaml is served', async () => {
+    const r = await s.req('GET', '/openapi.yaml');
+    assert.equal(r.status, 200);
+    assert.match(r.text, /^openapi: 3\.1\.0/);
+  });
+
+  test('the unversioned /api/* surface reports its replacement', async () => {
+    const r = await s.req('GET', '/api/projects');
+    assert.equal(r.status, 404);
+    assert.equal(r.body.error.code, 'unversioned_api_removed');
+    assert.match(r.body.error.message, /\/api\/v1/);
+  });
+
+  test('unknown v1 endpoint is a structured 404', async () => {
+    const r = await s.api('GET', '/nope');
+    assert.equal(r.status, 404);
+    assert.equal(r.body.error.code, 'not_found');
+  });
+
+  test('wrong method returns 405 with an Allow header', async () => {
+    const r = await s.api('PUT', '/projects/seed/tasks/T1', { title: 'x' });
+    assert.equal(r.status, 405);
+    assert.equal(r.body.error.code, 'method_not_allowed');
+    assert.equal(r.headers.get('allow'), 'GET, PATCH, DELETE');
+  });
+
+  test('static file serving refuses traversal', async () => {
+    const r = await s.req('GET', '/../server.js');
+    assert.notEqual(r.status, 200);
+    assert.doesNotMatch(r.text, /use strict/);
+  });
+});
+
+describe('request body handling', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('invalid JSON is 400, not 500', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', '{"title": ');
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error.code, 'invalid_json');
+  });
+
+  test('a JSON array body is rejected', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', '[1,2,3]');
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error.code, 'invalid_body');
+  });
+
+  test('oversized body is 413', async () => {
+    const big = { title: 'x'.repeat(200), notes: 'y'.repeat(2 * 1024 * 1024) };
+    const r = await s.api('POST', '/projects/seed/tasks', big);
+    assert.equal(r.status, 413);
+    assert.equal(r.body.error.code, 'payload_too_large');
+  });
+
+  // Pre-v1 accumulated the body with `data += chunk`, decoding each chunk
+  // independently. A multi-byte character split across a chunk boundary was
+  // corrupted into replacement characters.
+  // Pre-v1 accumulated the body with `data += chunk`, which decodes each chunk
+  // independently, so a multi-byte character straddling a chunk boundary became
+  // U+FFFD. It only bites above one socket read (~64 KB) -- below that the whole
+  // body arrives as a single chunk and nothing is split. Measured on the pre-v1
+  // server: 3 corrupted characters at a 90 KB body, 22 at 900 KB. So this body
+  // is deliberately built well past that threshold.
+  test('multi-byte UTF-8 survives a body split across chunks', async () => {
+    const notes = '日本語テキスト'.repeat(2800);            // 19600 chars, 58.8 KB
+    const chunkText = '日本語テキストの詳細'.repeat(100);    // 1000 chars, 3 KB each
+    const subtasks = Array.from({ length: 120 }, () => ({ text: chunkText }));
+    const payload = { title: 'unicode ✅ é 日本 🚀', notes, subtasks };
+    const wireBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    assert.ok(wireBytes > 200 * 1024, `body should span many chunks, got ${wireBytes} bytes`);
+
+    const create = await s.api('POST', '/projects/seed/tasks', payload);
+    assert.equal(create.status, 201);
+
+    const got = (await s.api('GET', `/projects/seed/tasks/${create.body.id}`)).body;
+    assert.equal(got.title, 'unicode ✅ é 日本 🚀');
+    assert.equal(got.notes, notes, 'notes round-trip byte-exact');
+    assert.equal(got.subtasks.length, 120);
+    for (const st of got.subtasks) assert.equal(st.text, chunkText);
+
+    // Belt and braces: no replacement character anywhere in the stored record.
+    assert.ok(!JSON.stringify(got).includes('�'), 'no U+FFFD anywhere in the task');
+  });
+
+  test('subtask text and count are bounded', async () => {
+    const tooLong = await s.api('POST', '/projects/seed/tasks',
+      { title: 'long subtask', subtasks: [{ text: 'x'.repeat(2001) }] });
+    assert.equal(tooLong.status, 422);
+    assert.equal(tooLong.body.error.details[0].field, 'subtasks[0].text');
+
+    const tooMany = await s.api('POST', '/projects/seed/tasks',
+      { title: 'many subtasks', subtasks: Array.from({ length: 501 }, () => ({ text: 'x' })) });
+    assert.equal(tooMany.status, 422);
+    assert.equal(tooMany.body.error.details[0].field, 'subtasks');
+  });
+});
+
+describe('projects', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('list returns an envelope with rollup stats', async () => {
+    const r = await s.api('GET', '/projects');
+    assert.equal(r.status, 200);
+    assert.ok(Array.isArray(r.body.projects));
+    const seed = r.body.projects.find((p) => p.slug === 'seed');
+    assert.equal(seed.total, 2);
+    assert.equal(seed.done, 1);
+    assert.equal(seed.openRisks, 1);
+  });
+
+  // The UI filters archived projects client-side and offers "Unarchive", so a
+  // list that hid them by default would make an archived project unreachable.
+  test('archived projects are listed by default and filterable on request', async () => {
+    await s.api('POST', '/projects', { name: 'Archived One' });
+    await s.api('PATCH', '/projects/archived-one', { archived: true });
+
+    const all = await s.api('GET', '/projects');
+    assert.ok(all.body.projects.some((p) => p.slug === 'archived-one'), 'archived shown by default');
+
+    const active = await s.api('GET', '/projects?archived=false');
+    assert.ok(!active.body.projects.some((p) => p.slug === 'archived-one'));
+
+    const arch = await s.api('GET', '/projects?archived=true');
+    assert.deepEqual(arch.body.projects.map((p) => p.slug), ['archived-one']);
+  });
+
+  test('create derives a slug and de-duplicates it', async () => {
+    const a = await s.api('POST', '/projects', { name: 'Same Name' });
+    const b = await s.api('POST', '/projects', { name: 'Same Name' });
+    assert.equal(a.status, 201);
+    assert.equal(a.body.slug, 'same-name');
+    assert.equal(b.body.slug, 'same-name-2');
+    assert.equal(a.headers.get('location'), '/api/v1/projects/same-name');
+  });
+
+  test('create rejects a bad colour', async () => {
+    const r = await s.api('POST', '/projects', { name: 'Bad Colour', color: 'octarine' });
+    assert.equal(r.status, 422);
+    assert.deepEqual(r.body.error.details, [{ field: 'color', message: 'must be a hex colour like #7511e2' }]);
+  });
+
+  test('rename keeps the project document title in step', async () => {
+    await s.api('POST', '/projects', { name: 'Renamable' });
+    await s.api('PATCH', '/projects/renamable', { name: 'Renamed' });
+    const st = await s.api('GET', '/projects/renamable/state');
+    assert.equal(st.body.meta.title, 'Renamed');
+  });
+
+  test('cloneFrom copies structure but not tasks or risks', async () => {
+    const r = await s.api('POST', '/projects', { name: 'Cloned', cloneFrom: 'seed' });
+    assert.equal(r.status, 201);
+    const st = await s.api('GET', `/projects/${r.body.slug}/state`);
+    assert.equal(st.body.workstreams.length, 2);
+    assert.equal(st.body.milestones.length, 1);
+    assert.equal(st.body.tasks.length, 0);
+    assert.equal(st.body.risks.length, 0);
+  });
+
+  // Pre-v1 joined cloneFrom straight onto a filesystem path with no format or
+  // existence check, so a caller could read any .json file on the host.
+  test('cloneFrom cannot escape the projects directory', async () => {
+    for (const evil of ['../../etc/passwd', '../registry', '/etc/passwd', 'a/../../b']) {
+      const r = await s.api('POST', '/projects', { name: 'Evil ' + evil, cloneFrom: evil });
+      assert.equal(r.status, 422, `expected rejection for ${evil}`);
+      assert.equal(r.body.error.details[0].field, 'cloneFrom');
+    }
+  });
+
+  test('cloneFrom must name a project that exists', async () => {
+    const r = await s.api('POST', '/projects', { name: 'Ghost Clone', cloneFrom: 'does-not-exist' });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error.code, 'clone_source_missing');
+  });
+
+  test('a malformed slug in the path is rejected', async () => {
+    const r = await s.api('GET', '/projects/NOT_A_SLUG');
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error.code, 'invalid_slug');
+  });
+
+  test('delete removes the project, its data file and its exports', async () => {
+    const c = await s.api('POST', '/projects', { name: 'Doomed' });
+    const slug = c.body.slug;
+    assert.ok(fs.existsSync(path.join(s.dir, 'data', 'projects', `${slug}.json`)));
+    const d = await s.api('DELETE', `/projects/${slug}`);
+    assert.equal(d.status, 204);
+    assert.equal(d.text, '');
+    assert.equal(fs.existsSync(path.join(s.dir, 'data', 'projects', `${slug}.json`)), false);
+    assert.equal(fs.existsSync(path.join(s.dir, 'exports', slug)), false);
+    assert.equal((await s.api('GET', `/projects/${slug}`)).status, 404);
+  });
+});
+
+describe('tasks', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('create applies documented defaults', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: 'Defaults' });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.status, 'todo');
+    assert.equal(r.body.priority, 'medium');
+    assert.equal(r.body.owner, 'TBD');
+    assert.deepEqual(r.body.tags, []);
+    assert.deepEqual(r.body.subtasks, []);
+  });
+
+  test('every invalid field is reported at once', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', {
+      status: 'nonsense', priority: 'urgent', due: '2026-02-30', workstream: 'WS99',
+    });
+    assert.equal(r.status, 422);
+    assert.equal(r.body.error.code, 'validation_failed');
+    const fields = r.body.error.details.map((d) => d.field).sort();
+    assert.deepEqual(fields, ['due', 'priority', 'status', 'title', 'workstream']);
+  });
+
+  test('title is required on create but optional on patch', async () => {
+    assert.equal((await s.api('POST', '/projects/seed/tasks', { owner: 'x' })).status, 422);
+    const p = await s.api('PATCH', '/projects/seed/tasks/T1', { owner: 'x' });
+    assert.equal(p.status, 200);
+    assert.equal(p.body.title, 'First');
+    assert.equal(p.body.owner, 'x');
+  });
+
+  test('an empty title is rejected', async () => {
+    const r = await s.api('PATCH', '/projects/seed/tasks/T1', { title: '   ' });
+    assert.equal(r.status, 422);
+    assert.deepEqual(r.body.error.details, [{ field: 'title', message: 'must not be empty' }]);
+  });
+
+  test('a real but impossible date is rejected', async () => {
+    const r = await s.api('PATCH', '/projects/seed/tasks/T1', { due: '2026-13-01' });
+    assert.equal(r.status, 422);
+    assert.equal(r.body.error.details[0].field, 'due');
+  });
+
+  test('cancelling requires a reason, and clearing the status drops it', async () => {
+    const bad = await s.api('PATCH', '/projects/seed/tasks/T1', { status: 'cancelled' });
+    assert.equal(bad.status, 422);
+    assert.equal(bad.body.error.details[0].field, 'cancelledReason');
+
+    const ok = await s.api('PATCH', '/projects/seed/tasks/T1', { status: 'cancelled', cancelledReason: 'descoped' });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.cancelledReason, 'descoped');
+
+    const back = await s.api('PATCH', '/projects/seed/tasks/T1', { status: 'todo' });
+    assert.equal(back.status, 200);
+    assert.equal('cancelledReason' in back.body, false, 'stale reason must not linger');
+  });
+
+  test('workstream and milestone must exist in this project', async () => {
+    const bad = await s.api('PATCH', '/projects/seed/tasks/T1', { milestone: 'M99' });
+    assert.equal(bad.status, 422);
+    assert.match(bad.body.error.details[0].message, /no such milestone/);
+    const clear = await s.api('PATCH', '/projects/seed/tasks/T1', { milestone: '' });
+    assert.equal(clear.status, 200);
+    assert.equal(clear.body.milestone, '');
+  });
+
+  test('tags are de-duplicated case-insensitively and accept a CSV string', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: 'Tagged', tags: ['One', 'one', ' two ', ''] });
+    assert.deepEqual(r.body.tags, ['One', 'two']);
+    const r2 = await s.api('POST', '/projects/seed/tasks', { title: 'CSV tags', tags: 'a, b , a' });
+    assert.deepEqual(r2.body.tags, ['a', 'b']);
+  });
+
+  test('subtasks get server-side ids and a boolean done', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', {
+      title: 'With subtasks',
+      subtasks: [{ text: 'one' }, { text: 'two', done: 'yes' }],
+    });
+    assert.equal(r.body.subtasks.length, 2);
+    assert.match(r.body.subtasks[0].id, /^ST\d+$/);
+    assert.equal(r.body.subtasks[1].done, true);
+    assert.notEqual(r.body.subtasks[0].id, r.body.subtasks[1].id);
+  });
+
+  test('a subtask with no text is rejected', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: 'Bad subtask', subtasks: [{ done: true }] });
+    assert.equal(r.status, 422);
+    assert.equal(r.body.error.details[0].field, 'subtasks[0].text');
+  });
+
+  test('id is server-owned and not patchable', async () => {
+    const r = await s.api('PATCH', '/projects/seed/tasks/T1', { id: 'HACKED', title: 'Still T1' });
+    assert.equal(r.body.id, 'T1');
+    assert.equal((await s.api('GET', '/projects/seed/tasks/HACKED')).status, 404);
+  });
+
+  test('filters, search and pagination', async () => {
+    const all = await s.api('GET', '/projects/seed/tasks');
+    assert.equal(all.body.total, all.body.tasks.length);
+    assert.equal(all.body.limit, null);
+
+    const done = await s.api('GET', '/projects/seed/tasks?status=done');
+    assert.ok(done.body.tasks.every((t) => t.status === 'done'));
+
+    const byWs = await s.api('GET', '/projects/seed/tasks?workstream=WS2');
+    assert.ok(byWs.body.tasks.every((t) => t.workstream === 'WS2'));
+
+    const byOwner = await s.api('GET', '/projects/seed/tasks?owner=OTHER');
+    assert.ok(byOwner.body.total >= 1, 'owner match is case-insensitive');
+
+    const byTag = await s.api('GET', '/projects/seed/tasks?tag=ALPHA');
+    assert.ok(byTag.body.total >= 1, 'tag match is case-insensitive');
+
+    const q = await s.api('GET', '/projects/seed/tasks?q=second');
+    assert.ok(q.body.tasks.some((t) => t.title === 'Second'));
+
+    const page = await s.api('GET', '/projects/seed/tasks?limit=1&offset=1');
+    assert.equal(page.body.tasks.length, 1);
+    assert.equal(page.body.limit, 1);
+    assert.equal(page.body.offset, 1);
+    // total describes the filtered set, not the page.
+    assert.ok(page.body.total > 1);
+  });
+
+  test('delete then create does not recycle the id', async () => {
+    const a = await s.api('POST', '/projects/seed/tasks', { title: 'Temp' });
+    const id = a.body.id;
+    assert.equal((await s.api('DELETE', `/projects/seed/tasks/${id}`)).status, 204);
+    const b = await s.api('POST', '/projects/seed/tasks', { title: 'Next' });
+    assert.notEqual(b.body.id, id, 'pre-v1 handed the deleted id to the next task');
+  });
+
+  test('unknown task is 404', async () => {
+    assert.equal((await s.api('GET', '/projects/seed/tasks/T9999')).status, 404);
+    assert.equal((await s.api('PATCH', '/projects/seed/tasks/T9999', { title: 'x' })).status, 404);
+    assert.equal((await s.api('DELETE', '/projects/seed/tasks/T9999')).status, 404);
+  });
+});
+
+describe('risks', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('create requires a risk statement and applies defaults', async () => {
+    assert.equal((await s.api('POST', '/projects/seed/risks', {})).status, 422);
+    const r = await s.api('POST', '/projects/seed/risks', { risk: 'Something bad' });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.impact, 'medium');
+    assert.equal(r.body.status, 'open');
+  });
+
+  // Pre-v1 did Object.assign(existing, body) with no validation whatsoever, so
+  // any field name and any value was accepted and persisted.
+  test('patch validates enums and ignores unknown fields', async () => {
+    const bad = await s.api('PATCH', '/projects/seed/risks/R1', { status: 'exploded', impact: 'catastrophic' });
+    assert.equal(bad.status, 422);
+    assert.deepEqual(bad.body.error.details.map((d) => d.field).sort(), ['impact', 'status']);
+
+    const ok = await s.api('PATCH', '/projects/seed/risks/R1', { status: 'mitigating', junk: 'nope' });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.status, 'mitigating');
+    assert.equal('junk' in ok.body, false, 'unknown fields must not be persisted');
+  });
+
+  test('openRisks stat excludes closed risks', async () => {
+    // Self-contained: earlier tests in this suite may have added risks, so close
+    // whatever is currently open rather than assuming a count.
+    const all = (await s.api('GET', '/projects/seed/risks')).body.risks;
+    const open = all.filter((r) => r.status !== 'closed');
+    assert.ok(open.length > 0, 'precondition: at least one open risk');
+    assert.equal((await s.api('GET', '/projects/seed')).body.openRisks, open.length);
+
+    for (const r of open) {
+      assert.equal((await s.api('PATCH', `/projects/seed/risks/${r.id}`, { status: 'closed' })).status, 200);
+    }
+    assert.equal((await s.api('GET', '/projects/seed')).body.openRisks, 0);
+  });
+});
+
+describe('workstreams and milestones (new in v1)', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('workstreams support full CRUD', async () => {
+    const c = await s.api('POST', '/projects/seed/workstreams', { name: 'New WS', owner: 'me', purpose: 'why' });
+    assert.equal(c.status, 201);
+    assert.match(c.body.id, /^WS\d+$/);
+    assert.equal(c.headers.get('location'), `/api/v1/projects/seed/workstreams/${c.body.id}`);
+
+    const p = await s.api('PATCH', `/projects/seed/workstreams/${c.body.id}`, { owner: 'you' });
+    assert.equal(p.body.owner, 'you');
+    assert.equal(p.body.name, 'New WS');
+
+    assert.equal((await s.api('DELETE', `/projects/seed/workstreams/${c.body.id}`)).status, 204);
+    assert.equal((await s.api('GET', `/projects/seed/workstreams/${c.body.id}`)).status, 404);
+  });
+
+  test('milestones support full CRUD and validate the target date', async () => {
+    const bad = await s.api('POST', '/projects/seed/milestones', { name: 'Bad', target: 'soon' });
+    assert.equal(bad.status, 422);
+    assert.equal(bad.body.error.details[0].field, 'target');
+
+    const c = await s.api('POST', '/projects/seed/milestones', { name: 'Beta', target: '2026-09-01' });
+    assert.equal(c.status, 201);
+    assert.equal(c.body.target, '2026-09-01');
+    assert.equal((await s.api('DELETE', `/projects/seed/milestones/${c.body.id}`)).status, 204);
+  });
+
+  test('name is required on create', async () => {
+    assert.equal((await s.api('POST', '/projects/seed/workstreams', { owner: 'x' })).status, 422);
+    assert.equal((await s.api('POST', '/projects/seed/milestones', { exit: 'x' })).status, 422);
+  });
+
+  // Deleting a referenced workstream would leave tasks pointing at a vanished
+  // id, which the Markdown/CSV exports render as a dangling reference.
+  test('deleting a referenced workstream is refused with 409', async () => {
+    const r = await s.api('DELETE', '/projects/seed/workstreams/WS1');
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, 'still_referenced');
+    assert.match(r.body.error.message, /T1/);
+
+    // Clear the reference, then the delete succeeds.
+    await s.api('PATCH', '/projects/seed/tasks/T1', { workstream: '' });
+    assert.equal((await s.api('DELETE', '/projects/seed/workstreams/WS1')).status, 204);
+  });
+
+  test('deleting a referenced milestone is refused with 409', async () => {
+    const r = await s.api('DELETE', '/projects/seed/milestones/M1');
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, 'still_referenced');
+  });
+});
+
+describe('tags and export', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('tags are distinct and sorted', async () => {
+    const r = await s.api('GET', '/projects/seed/tags');
+    assert.deepEqual(r.body.tags, ['alpha', 'beta']);
+  });
+
+  test('export renders markdown and both CSVs', async () => {
+    const md = await s.api('GET', '/projects/seed/export');
+    assert.equal(md.status, 200);
+    assert.match(md.headers.get('content-type'), /text\/markdown/);
+    assert.match(md.text, /^# Seed Project — Tracker/);
+    assert.match(md.text, /## Workstreams/);
+
+    const tasks = await s.api('GET', '/projects/seed/export?format=tasks.csv');
+    assert.match(tasks.headers.get('content-type'), /text\/csv/);
+    assert.match(tasks.text.split('\n')[0], /^id,title,workstream/);
+
+    const risks = await s.api('GET', '/projects/seed/export?format=risks.csv');
+    assert.match(risks.text.split('\n')[0], /^id,risk,impact,status,mitigation$/);
+  });
+
+  test('an unknown export format is rejected', async () => {
+    const r = await s.api('GET', '/projects/seed/export?format=pdf');
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error.code, 'invalid_format');
+  });
+
+  test('saving rewrites the export files on disk', async () => {
+    await s.api('POST', '/projects/seed/tasks', { title: 'Shows up in exports' });
+    const md = fs.readFileSync(path.join(s.dir, 'exports', 'seed', 'TRACKER.md'), 'utf8');
+    assert.match(md, /Shows up in exports/);
+  });
+});
+
+describe('optimistic concurrency', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('reads expose an ETag for the project document', async () => {
+    const st = await s.api('GET', '/projects/seed/state');
+    assert.match(st.headers.get('etag'), /^"[0-9a-f]{32}"$/);
+    const list = await s.api('GET', '/projects/seed/tasks');
+    assert.equal(list.headers.get('etag'), st.headers.get('etag'));
+  });
+
+  test('a stale If-Match is refused with 412', async () => {
+    const etag = (await s.api('GET', '/projects/seed/state')).headers.get('etag');
+
+    const first = await s.api('PATCH', '/projects/seed/tasks/T1', { owner: 'winner' }, { 'If-Match': etag });
+    assert.equal(first.status, 200);
+
+    const second = await s.api('PATCH', '/projects/seed/tasks/T2', { owner: 'loser' }, { 'If-Match': etag });
+    assert.equal(second.status, 412);
+    assert.equal(second.body.error.code, 'precondition_failed');
+
+    // The refused write must not have applied.
+    const t2 = await s.api('GET', '/projects/seed/tasks/T2');
+    assert.notEqual(t2.body.owner, 'loser');
+  });
+
+  test('If-Match: * always matches', async () => {
+    const r = await s.api('PATCH', '/projects/seed/tasks/T1', { owner: 'star' }, { 'If-Match': '*' });
+    assert.equal(r.status, 200);
+  });
+
+  test('If-Match also guards create and delete', async () => {
+    const etag = (await s.api('GET', '/projects/seed/state')).headers.get('etag');
+    await s.api('POST', '/projects/seed/tasks', { title: 'bump the version' });
+    const create = await s.api('POST', '/projects/seed/tasks', { title: 'stale create' }, { 'If-Match': etag });
+    assert.equal(create.status, 412);
+    const del = await s.api('DELETE', '/projects/seed/tasks/T2', undefined, { 'If-Match': etag });
+    assert.equal(del.status, 412);
+  });
+});
+
+// The headline pre-v1 defect: concurrent mutations each read the project
+// document at request start, so all but one were silently discarded -- while
+// every caller still received HTTP 201 and, worse, duplicate ids.
+describe('concurrent writes are not lost', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('20 parallel creates all persist with unique ids', async () => {
+    const N = 20;
+    const before = (await s.api('GET', '/projects/seed/tasks')).body.total;
+
+    const results = await Promise.all(
+      Array.from({ length: N }, (_, i) => s.api('POST', '/projects/seed/tasks', { title: `concurrent-${i}` }))
+    );
+    assert.ok(results.every((r) => r.status === 201), 'all accepted');
+
+    const ids = results.map((r) => r.body.id);
+    assert.equal(new Set(ids).size, N, 'every id is unique');
+
+    const after = await s.api('GET', '/projects/seed/tasks');
+    assert.equal(after.body.total, before + N, 'no writes lost');
+
+    const titles = new Set(after.body.tasks.map((t) => t.title));
+    for (let i = 0; i < N; i++) {
+      assert.ok(titles.has(`concurrent-${i}`), `concurrent-${i} persisted`);
+    }
+  });
+
+  test('parallel patches to different tasks all survive', async () => {
+    const a = await s.api('POST', '/projects/seed/tasks', { title: 'patch-a' });
+    const b = await s.api('POST', '/projects/seed/tasks', { title: 'patch-b' });
+    await Promise.all([
+      s.api('PATCH', `/projects/seed/tasks/${a.body.id}`, { owner: 'owner-a' }),
+      s.api('PATCH', `/projects/seed/tasks/${b.body.id}`, { owner: 'owner-b' }),
+    ]);
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${a.body.id}`)).body.owner, 'owner-a');
+    assert.equal((await s.api('GET', `/projects/seed/tasks/${b.body.id}`)).body.owner, 'owner-b');
+  });
+
+  test('parallel project creation with the same name yields distinct slugs', async () => {
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => s.api('POST', '/projects', { name: 'Race' }))
+    );
+    const slugs = results.map((r) => r.body.slug);
+    assert.equal(new Set(slugs).size, 5, `slugs collided: ${slugs}`);
+    const listed = (await s.api('GET', '/projects')).body.projects.map((p) => p.slug);
+    for (const sl of slugs) assert.ok(listed.includes(sl), `${sl} is in the registry`);
+  });
+});
+
+describe('resilience to hand-edited data', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  // The README tells you to stop the server and edit the JSON, so a document
+  // missing whole collections is an expected input, not an exotic one.
+  test('a project document missing collections still serves', async () => {
+    fs.writeFileSync(
+      path.join(s.dir, 'data', 'projects', 'seed.json'),
+      JSON.stringify({ meta: { title: 'Sparse' } })
+    );
+    const st = await s.api('GET', '/projects/seed/state');
+    assert.equal(st.status, 200);
+    assert.deepEqual(st.body.tasks, []);
+    assert.deepEqual(st.body.risks, []);
+
+    const created = await s.api('POST', '/projects/seed/tasks', { title: 'works anyway' });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.id, 'T1');
+  });
+
+  test('a corrupt project document is a 500 with a specific code, not a crash', async () => {
+    fs.writeFileSync(path.join(s.dir, 'data', 'projects', 'seed.json'), 'not json at all');
+    const r = await s.api('GET', '/projects/seed/state');
+    assert.equal(r.status, 500);
+    assert.equal(r.body.error.code, 'project_data_corrupt');
+    // The process must still be alive and serving.
+    assert.equal((await s.req('GET', '/healthz')).status, 200);
+  });
+});
+
+// The bundled UI is not exercised by a browser here, so these pin the exact
+// response shapes public/app.js reads. Porting the UI to v1 changed envelopes
+// (`{projects:[...]}` instead of a bare array) and made DELETE a 204 -- if any of
+// these drift again, the browser breaks silently.
+describe('UI contract (shapes public/app.js depends on)', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('loadProjects() reads .projects as an array', async () => {
+    const r = await s.api('GET', '/projects');
+    assert.ok(Array.isArray(r.body.projects));
+    // renderProjectCards reads these per entry.
+    for (const p of r.body.projects) {
+      for (const k of ['slug', 'name', 'color', 'archived', 'total', 'done', 'openRisks']) {
+        assert.ok(k in p, `project entry needs ${k}`);
+      }
+    }
+  });
+
+  test('refresh() gets a state object with every collection present', async () => {
+    const st = (await s.api('GET', '/projects/seed/state')).body;
+    assert.equal(typeof st.meta, 'object');
+    for (const k of ['workstreams', 'milestones', 'tasks', 'risks']) {
+      assert.ok(Array.isArray(st[k]), `state.${k} must be an array`);
+    }
+  });
+
+  test('createProject() gets a slug back', async () => {
+    const r = await s.api('POST', '/projects', { name: 'UI Created' });
+    assert.equal(r.status, 201);
+    assert.equal(typeof r.body.slug, 'string');
+  });
+
+  test('task and risk writes return the object the UI re-renders from', async () => {
+    const t = await s.api('POST', '/projects/seed/tasks', { title: 'UI task' });
+    assert.equal(typeof t.body.id, 'string');
+    const patched = await s.api('PATCH', `/projects/seed/tasks/${t.body.id}`, { status: 'done' });
+    assert.equal(patched.body.status, 'done');
+    const rk = await s.api('POST', '/projects/seed/risks', { risk: 'UI risk' });
+    assert.equal(typeof rk.body.id, 'string');
+  });
+
+  test('DELETE returns an empty 204, which the UI tolerates via a json() catch', async () => {
+    const t = await s.api('POST', '/projects/seed/tasks', { title: 'to delete' });
+    const d = await s.api('DELETE', `/projects/seed/tasks/${t.body.id}`);
+    assert.equal(d.status, 204);
+    assert.equal(d.text, '');
+  });
+
+  test('the error envelope exposes .error.message for alert()', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: '' });
+    assert.equal(typeof r.body.error.message, 'string');
+    assert.ok(r.body.error.message.length > 0);
+    // app.js appends details as "field: message" pairs.
+    for (const d of r.body.error.details || []) {
+      assert.equal(typeof d.field, 'string');
+      assert.equal(typeof d.message, 'string');
+    }
+  });
+});
+
+describe('bearer token auth', () => {
+  let s;
+  before(async () => { s = await startServer({ API_TOKEN: 'correct-horse-battery' }); });
+  after(() => s.stop());
+
+  test('meta advertises that auth is required', async () => {
+    assert.equal((await s.api('GET', '/meta')).body.authRequired, true);
+  });
+
+  test('no credential is 401 with a WWW-Authenticate challenge', async () => {
+    const r = await s.req('GET', '/api/v1/projects', undefined, { Authorization: '' });
+    assert.equal(r.status, 401);
+    assert.equal(r.body.error.code, 'unauthorized');
+    assert.match(r.headers.get('www-authenticate'), /^Bearer/);
+  });
+
+  test('a wrong token is 403', async () => {
+    const r = await s.req('GET', '/api/v1/projects', undefined, { Authorization: 'Bearer wrong-horse-battery' });
+    assert.equal(r.status, 403);
+    assert.equal(r.body.error.code, 'forbidden');
+  });
+
+  test('a token of a different length is rejected without throwing', async () => {
+    // timingSafeEqual throws on length mismatch, so the length check must come first.
+    const r = await s.req('GET', '/api/v1/projects', undefined, { Authorization: 'Bearer short' });
+    assert.equal(r.status, 403);
+  });
+
+  test('the correct token is accepted', async () => {
+    assert.equal((await s.api('GET', '/projects')).status, 200);
+  });
+
+  test('healthz stays open so container probes need no credential', async () => {
+    const r = await s.req('GET', '/healthz', undefined, { Authorization: '' });
+    assert.equal(r.status, 200);
+  });
+
+  test('writes are protected too', async () => {
+    const r = await s.req('POST', '/api/v1/projects/seed/tasks',
+      { title: 'unauthorized write' }, { Authorization: '' });
+    assert.equal(r.status, 401);
+  });
+});
+
+describe('CORS', () => {
+  let s;
+  before(async () => { s = await startServer({ CORS_ORIGIN: 'https://example.test' }); });
+  after(() => s.stop());
+
+  test('preflight is answered and the origin echoed', async () => {
+    const r = await s.req('OPTIONS', '/api/v1/projects');
+    assert.equal(r.status, 204);
+    assert.equal(r.headers.get('access-control-allow-origin'), 'https://example.test');
+    assert.match(r.headers.get('access-control-allow-headers'), /If-Match/);
+    assert.match(r.headers.get('access-control-expose-headers'), /ETag/);
+  });
+
+  test('CORS is off by default', async () => {
+    const plain = await startServer();
+    try {
+      const r = await plain.api('GET', '/projects');
+      assert.equal(r.headers.get('access-control-allow-origin'), null);
+    } finally {
+      plain.stop();
+    }
+  });
+});
