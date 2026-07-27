@@ -802,3 +802,51 @@ a, button, select, .clickableRow { -webkit-tap-highlight-color: transparent; }
   .subtaskRemove { font-size: 12px; }
   .subtaskNotesPeek { padding-left: 0; }
 }
+
+/* --- tag picker -----------------------------------------------------
+   The vocabulary is closed, so tags are chosen, not typed. Global tags
+   are outlined in the accent so their wider blast radius is visible at
+   a glance; project tags are plain. */
+.tagPicker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+}
+.tagChip {
+  appearance: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  letter-spacing: 0.02em;
+  line-height: 1.5;
+}
+.tagChip:hover:not(:disabled) { color: var(--ink); border-color: var(--line-strong); }
+.tagChip.isOn { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tagChip.isGlobal { border-style: dashed; }
+.tagChip.isGlobal.isOn { border-style: solid; }
+/* Disabled rather than hidden at the limit, so it is obvious why. */
+.tagChip.isFull { opacity: 0.32; cursor: not-allowed; }
+.tagChip:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+
+.tagPickerFoot { display: flex; gap: 8px; margin-top: 8px; }
+.tagPickerFoot input { flex: 1; min-width: 0; }
+.tagPickerFoot input, .tagPickerFoot select {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: var(--r-control);
+  padding: 7px 9px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.hint.atLimit { color: var(--blocked); }

@@ -465,9 +465,15 @@ describe('tasks', () => {
   });
 
   test('tags are de-duplicated case-insensitively and accept a CSV string', async () => {
+    // The vocabulary is closed now, so the tags have to exist before use.
+    for (const n of ['One', 'two', 'a', 'b']) await s.api('POST', '/projects/seed/tags', { name: n });
+
     const r = await s.api('POST', '/projects/seed/tasks', { title: 'Tagged', tags: ['One', 'one', ' two ', ''] });
-    assert.deepEqual(r.body.tags, ['One', 'two']);
+    assert.equal(r.status, 201, JSON.stringify(r.body.error || {}));
+    assert.deepEqual(r.body.tags, ['One', 'two'], 'the first casing wins and blanks are dropped');
+
     const r2 = await s.api('POST', '/projects/seed/tasks', { title: 'CSV tags', tags: 'a, b , a' });
+    assert.equal(r2.status, 201, JSON.stringify(r2.body.error || {}));
     assert.deepEqual(r2.body.tags, ['a', 'b']);
   });
 
@@ -638,9 +644,18 @@ describe('tags and export', () => {
   before(async () => { s = await startServer(); });
   after(() => s.stop());
 
-  test('tags are distinct and sorted', async () => {
+  test('tags list the available vocabulary, most-used first', async () => {
+    // Pre-v1 this returned only the strings in use, which could not tell a
+    // client what it was allowed to use.
     const r = await s.api('GET', '/projects/seed/tags');
-    assert.deepEqual(r.body.tags, ['alpha', 'beta']);
+    const names = r.body.tags.map((t) => t.name);
+    assert.ok(names.includes('alpha') && names.includes('beta'));
+    for (const t of r.body.tags) {
+      assert.ok(t.scope === 'global' || t.scope === 'project');
+      assert.equal(typeof t.uses, 'number');
+    }
+    const uses = r.body.tags.map((t) => t.uses);
+    assert.deepEqual(uses, [...uses].sort((a, b) => b - a), 'most-used first');
   });
 
   test('export renders markdown and both CSVs', async () => {
@@ -888,6 +903,130 @@ describe('PWA surface', () => {
     assert.ok(!html.includes('id="updated"'));
     const js = (await s.req('GET', '/app.js')).text;
     assert.ok(!js.includes("$('#updated')"), 'no dangling reference to the removed node');
+  });
+});
+
+
+// Tags are a closed vocabulary: free text is what produced 44 distinct tags
+// across 67 tasks, 18 of them used exactly once.
+describe('tag vocabulary', () => {
+  let s;
+  before(async () => { s = await startServer(); });
+  after(() => s.stop());
+
+  test('a legacy project is seeded from the tags its tasks already use', async () => {
+    // The fixture's tasks carry alpha/beta but the document has no tag list.
+    // Without seeding, enabling the closed vocabulary would invalidate them.
+    const r = await s.api('GET', '/projects/seed/tags');
+    const names = r.body.tags.map((t) => t.name).sort();
+    assert.ok(names.includes('alpha'), `expected alpha in ${names}`);
+    assert.ok(names.includes('beta'));
+    // And they must still be saveable.
+    const patched = await s.api('PATCH', '/projects/seed/tasks/T2', { tags: ['alpha', 'beta'] });
+    assert.equal(patched.status, 200);
+  });
+
+  test('listing reports scope, usage, and what is unused or used once', async () => {
+    const r = await s.api('GET', '/projects/seed/tags');
+    assert.equal(r.status, 200);
+    const alpha = r.body.tags.find((t) => t.name === 'alpha');
+    assert.equal(alpha.scope, 'project');
+    assert.equal(alpha.uses, 2, 'T1 and T2 both carry alpha');
+    assert.ok(Array.isArray(r.body.singletons));
+    assert.ok(r.body.singletons.includes('beta'), 'beta is on one task');
+  });
+
+  test('an unknown tag is rejected with a suggestion', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: 'typo', tags: ['alpah'] });
+    assert.equal(r.status, 422);
+    const msg = r.body.error.details[0].message;
+    assert.match(msg, /unknown tag "alpah"/);
+    assert.match(msg, /did you mean "alpha"/);
+  });
+
+  test('an unknown tag with no near match still explains how to register it', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: 'novel', tags: ['zzzzzzzzz'] });
+    assert.equal(r.status, 422);
+    assert.match(r.body.error.details[0].message, /register it first/);
+  });
+
+  test('a task may carry at most four tags', async () => {
+    for (const n of ['t1', 't2', 't3', 't4', 't5']) {
+      await s.api('POST', '/projects/seed/tags', { name: n });
+    }
+    const four = await s.api('POST', '/projects/seed/tasks', { title: 'four', tags: ['t1', 't2', 't3', 't4'] });
+    assert.equal(four.status, 201);
+    const five = await s.api('POST', '/projects/seed/tasks', { title: 'five', tags: ['t1', 't2', 't3', 't4', 't5'] });
+    assert.equal(five.status, 422);
+    assert.match(five.body.error.details[0].message, /at most 4 tags/);
+  });
+
+  test('tag matching is case-insensitive', async () => {
+    const r = await s.api('POST', '/projects/seed/tasks', { title: 'caps', tags: ['ALPHA'] });
+    assert.equal(r.status, 201, JSON.stringify(r.body.error || {}));
+  });
+
+  test('a global tag is usable from any project', async () => {
+    const g = await s.api('POST', '/tags', { name: 'shipped', description: 'done and out' });
+    assert.equal(g.status, 201);
+    assert.equal(g.body.scope, 'global');
+
+    await s.api('POST', '/projects', { name: 'Other' });
+    for (const slug of ['seed', 'other']) {
+      const r = await s.api('POST', `/projects/${slug}/tasks`, { title: 'uses global', tags: ['shipped'] });
+      assert.equal(r.status, 201, `${slug} should accept a global tag`);
+    }
+  });
+
+  test('a project tag is not visible to other projects', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'seed-only' });
+    await s.api('POST', '/projects', { name: 'Stranger' });
+    const r = await s.api('POST', '/projects/stranger/tasks', { title: 'nope', tags: ['seed-only'] });
+    assert.equal(r.status, 422);
+    assert.match(r.body.error.details[0].message, /unknown tag/);
+  });
+
+  test('duplicate registration is a conflict, not a silent no-op', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'dupe' });
+    const again = await s.api('POST', '/projects/seed/tags', { name: 'DUPE' });
+    assert.equal(again.status, 409);
+    assert.equal(again.body.error.code, 'tag_exists');
+  });
+
+  test('tag names are validated', async () => {
+    for (const bad of ['', '   ', 'has/slash', 'x'.repeat(41)]) {
+      const r = await s.api('POST', '/projects/seed/tags', { name: bad });
+      assert.equal(r.status, 422, `expected rejection for ${JSON.stringify(bad)}`);
+    }
+  });
+
+  test('a tag still in use cannot be deleted', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'in-use' });
+    await s.api('POST', '/projects/seed/tasks', { title: 'holder', tags: ['in-use'] });
+    const r = await s.api('DELETE', '/projects/seed/tags/in-use');
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, 'still_referenced');
+  });
+
+  test('an unused tag deletes cleanly', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'ephemeral' });
+    assert.equal((await s.api('DELETE', '/projects/seed/tags/ephemeral')).status, 204);
+    const names = (await s.api('GET', '/projects/seed/tags')).body.tags.map((t) => t.name);
+    assert.ok(!names.includes('ephemeral'));
+  });
+
+  test('deleting a global tag from the project endpoint says where it lives', async () => {
+    await s.api('POST', '/tags', { name: 'universal-thing' });
+    const r = await s.api('DELETE', '/projects/seed/tags/universal-thing');
+    assert.equal(r.status, 404);
+    assert.match(r.body.error.message, /is global, not project-scoped/);
+  });
+
+  test('the global list reports usage across every project', async () => {
+    const r = await s.api('GET', '/tags');
+    assert.equal(r.status, 200);
+    const shipped = r.body.tags.find((t) => t.name === 'shipped');
+    assert.equal(shipped.uses, 2, 'used once in each of two projects');
   });
 });
 

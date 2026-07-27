@@ -125,6 +125,8 @@ for high-frequency independent edits.
 | `GET` | `/openapi.yaml` | This API's spec. |
 | `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
 | `GET` | `/api/v1/overview` | Cross-project rollup for a dashboard. See below. |
+| `GET/POST` | `/api/v1/tags` | The global tag vocabulary / register a global tag. |
+| `DELETE` | `/api/v1/tags/{name}` | Remove a global tag. `409` while in use. |
 
 ### Overview
 
@@ -159,7 +161,8 @@ zeroed counts rather than failing the whole response.
 | `PATCH` | `/api/v1/projects/{slug}` | `{ name?, color?, archived? }`. Renaming also updates `meta.title`. |
 | `DELETE` | `/api/v1/projects/{slug}` | `204`. Removes the data file and the exports. |
 | `GET` | `/api/v1/projects/{slug}/state` | The entire project document. Carries `ETag`. |
-| `GET` | `/api/v1/projects/{slug}/tags` | `{ tags: [...] }`, distinct and sorted. |
+| `GET/POST` | `/api/v1/projects/{slug}/tags` | The vocabulary this project may use / register a project-scoped tag. |
+| `DELETE` | `/api/v1/projects/{slug}/tags/{name}` | Remove a project tag. `409` while in use. |
 | `GET` | `/api/v1/projects/{slug}/export` | `?format=markdown\|tasks.csv\|risks.csv`. Returns text. |
 
 `cloneFrom` copies workstreams and milestones from an existing project, not its
@@ -206,6 +209,40 @@ tasks first. This keeps the Markdown/CSV exports free of dangling references.
 
 ## Object shapes
 
+### Tags
+
+Tags are a **closed vocabulary**. A task may carry at most **4**, and each must
+already be registered in one of two scopes:
+
+| Scope | Lives in | Available to |
+|---|---|---|
+| `global` | `data/tags.json` | Every project. |
+| `project` | The project document | That project only. |
+
+The set a task may draw on is the union of the two. Names match
+case-insensitively, so `Airgap` and `airgap` are one tag.
+
+Using an unregistered tag is a `422` that names the closest existing tag:
+
+```json
+{ "error": { "code": "validation_failed", "details": [
+  { "field": "tags", "message": "unknown tag \"tenancyy\"; did you mean \"tenancy\"? — register it first via POST /api/v1/tags (global) or POST /api/v1/projects/<slug>/tags (this project)" }
+] } }
+```
+
+That is the point: free text is what produced 44 distinct tags across 67 tasks
+with 18 used exactly once. Creating a tag is now a deliberate act.
+
+`GET /api/v1/projects/{slug}/tags` returns the whole available vocabulary with
+per-tag `uses`, plus `unused` and `singletons` lists so the sprawl is visible.
+
+Deleting a tag is refused with `409 still_referenced` while any task carries it.
+There is no rename: retag the tasks, then delete.
+
+**Existing data was not invalidated.** On first run the server seeds the
+vocabulary — a fixed set of workflow tags globally, and everything else each
+project already used into that project's scope.
+
 ### Task
 
 ```json
@@ -233,7 +270,7 @@ tasks first. This keeps the Markdown/CSV exports free of dangling references.
 | `due` | `YYYY-MM-DD` or `""`. Rejects impossible dates like `2026-02-30`. |
 | `workstream` / `milestone` | Must be an id that exists **in this project**, or `""`. |
 | `notes` | Markdown, ≤ 20000 chars. |
-| `tags` | Array of strings, or a comma-separated string. De-duplicated case-insensitively; original casing of the first occurrence is kept. |
+| `tags` | **At most 4**, and every one must already exist in the project's vocabulary. Array of strings or a comma-separated string. De-duplicated and matched case-insensitively; the first occurrence's casing is kept. |
 | `subtasks` | ≤ 500 entries. Each has a one-line `text` title (≤ 500 chars; whitespace runs are collapsed on write) and optional `notes` detail (≤ 2000 chars, omitted when empty). Ids are assigned server-side. |
 | `cancelledReason` | **Required** when `status` is `cancelled`. Removed automatically when the task leaves `cancelled`. |
 

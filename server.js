@@ -37,6 +37,7 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : pat
 const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
 const EXPORTS_DIR = process.env.EXPORTS_DIR ? path.resolve(process.env.EXPORTS_DIR) : path.join(ROOT, 'exports');
 const REGISTRY_FILE = path.join(DATA_DIR, 'registry.json');
+const GLOBAL_TAGS_FILE = path.join(DATA_DIR, 'tags.json');
 const LEGACY_DATA_FILE = path.join(DATA_DIR, 'project.json'); // pre-multi-project, read once
 const OPENAPI_FILE = path.join(ROOT, 'openapi.yaml');
 
@@ -59,6 +60,14 @@ const PRIORITIES = ['low', 'medium', 'high'];
 const RISK_IMPACTS = ['low', 'medium', 'high'];
 const RISK_STATUSES = ['open', 'mitigating', 'closed'];
 const DEFAULT_COLOR = '#7511e2';
+// Tags are a closed vocabulary. A task may only use a tag registered either
+// globally (data/tags.json, shared by every project) or in its own project
+// document. Free text is what produced 44 distinct tags across 67 tasks, 18 of
+// them used exactly once.
+const MAX_TAGS_PER_TASK = 4;
+const MAX_TAG_NAME = 40;
+const TAG_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]*$/;
+
 const MAX_SUBTASKS = 500;
 // A subtask is a one-line title plus optional detail. The title cap is set
 // above the longest that already exists (231 chars at the time of writing) so
@@ -340,7 +349,24 @@ function buildTask(input, existing, data) {
     else t[field] = v;
   }
 
-  if (input.tags != null) t.tags = sanitizeTags(input.tags);
+  if (input.tags != null) {
+    const tags = sanitizeTags(input.tags);
+    if (tags.length > MAX_TAGS_PER_TASK) {
+      errs.add('tags', 'a task may carry at most ' + MAX_TAGS_PER_TASK + ' tags (got ' + tags.length + ')');
+    }
+    // Closed vocabulary. An unknown tag is almost always a typo or a
+    // near-duplicate of one that exists, so say which one it probably is.
+    const vocab = vocabularyFor(data);
+    for (const tag of tags) {
+      if (vocab.has(tagKey(tag))) continue;
+      const hint = suggestTag(tag, vocab);
+      errs.add('tags', 'unknown tag "' + tag + '"' +
+        (hint ? '; did you mean "' + hint + '"?' : '') +
+        ' — register it first via POST /api/v1/tags (global) or ' +
+        'POST /api/v1/projects/<slug>/tags (this project)');
+    }
+    t.tags = tags;
+  }
   const subtasks = sanitizeSubtasks(errs, input.subtasks, data);
   if (subtasks !== undefined) t.subtasks = subtasks;
 
@@ -591,6 +617,71 @@ function projectFile(slug) {
   return path.join(PROJECTS_DIR, assertSlug(slug) + '.json');
 }
 
+// --- tag vocabulary --------------------------------------------------------
+//
+// Global tags live beside the registry; project tags live in the project
+// document. The vocabulary available to a task is the union of the two,
+// compared case-insensitively so "Airgap" and "airgap" are one tag.
+
+const tagKey = (name) => String(name).trim().toLowerCase();
+
+function loadGlobalTags() {
+  if (!fs.existsSync(GLOBAL_TAGS_FILE)) return [];
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(GLOBAL_TAGS_FILE, 'utf8'));
+  } catch (e) {
+    throw new ApiError(500, 'tags_corrupt', 'data/tags.json is not valid JSON: ' + e.message);
+  }
+  const list = Array.isArray(raw) ? raw : (Array.isArray(raw.tags) ? raw.tags : []);
+  return list
+    .map((t) => (typeof t === 'string' ? { name: t } : t))
+    .filter((t) => t && typeof t.name === 'string');
+}
+
+function saveGlobalTags(list) {
+  writeFileAtomic(GLOBAL_TAGS_FILE, JSON.stringify({ tags: list }, null, 2) + '\n');
+}
+
+/** Every tag a task in this project may use, deduped, with its scope. */
+function vocabularyFor(projectData) {
+  const out = new Map();
+  for (const t of loadGlobalTags()) out.set(tagKey(t.name), { ...t, scope: 'global' });
+  for (const t of projectData.tags || []) {
+    // A project tag with the same name as a global one is not an error; the
+    // union is what matters, and the global definition wins for provenance.
+    if (!out.has(tagKey(t.name))) out.set(tagKey(t.name), { ...t, scope: 'project' });
+  }
+  return out;
+}
+
+// Levenshtein, capped: only used to suggest a correction on a rejected tag.
+function editDistance(a, b) {
+  if (Math.abs(a.length - b.length) > 3) return 99;
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let last = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, last + (a[i - 1] === b[j - 1] ? 0 : 1));
+      last = tmp;
+    }
+  }
+  return prev[b.length];
+}
+
+/** The closest known tag to `name`, if one is close enough to be a typo. */
+function suggestTag(name, vocab) {
+  let best = null;
+  let bestD = 3;
+  for (const known of vocab.keys()) {
+    const d = editDistance(tagKey(name), known);
+    if (d < bestD) { bestD = d; best = known; }
+  }
+  return best;
+}
+
 function loadRegistry() {
   if (!fs.existsSync(REGISTRY_FILE)) return [];
   let raw;
@@ -630,6 +721,23 @@ function normalizeProjectData(data) {
     if (!Array.isArray(t.tags)) t.tags = [];
     if (!Array.isArray(t.subtasks)) t.subtasks = [];
   }
+  if (!Array.isArray(d.tags)) {
+    // Pre-registry document: seed the project vocabulary from what its tasks
+    // already use. Without this, enabling the closed vocabulary would make
+    // every existing tagged task fail validation on its next save.
+    const seen = new Map();
+    for (const t of d.tasks) {
+      for (const tag of t.tags) {
+        const k = String(tag).trim().toLowerCase();
+        if (k && !seen.has(k)) seen.set(k, String(tag).trim());
+      }
+    }
+    d.tags = Array.from(seen.values()).sort((a, b) => a.localeCompare(b)).map((name) => ({ name }));
+  }
+  d.tags = d.tags
+    .map((t) => (typeof t === 'string' ? { name: t } : t))
+    .filter((t) => t && typeof t.name === 'string' && t.name.trim())
+    .map((t) => ({ ...t, name: t.name.trim() }));
   const seq = d.meta.seq && typeof d.meta.seq === 'object' ? d.meta.seq : {};
   const seeds = {
     task: maxIdSuffix(d.tasks),
@@ -742,6 +850,54 @@ function requireProject(slug) {
   const entry = registry.find((p) => p.slug === slug);
   if (!entry) throw notFound('no such project: ' + slug);
   return entry;
+}
+
+// Tags that describe *how work is going* rather than what it is about, so they
+// are meaningful in any project. Everything else a project already uses stays
+// project-scoped. Seeded once, on the first run after the tag registry landed;
+// promote or demote freely afterwards, this never runs again.
+const UNIVERSAL_TAG_SEED = [
+  ['built', 'The thing exists and works.'],
+  ['blocked-external', 'Waiting on somebody or something outside the team.'],
+  ['decision', 'A choice that needs making, or one worth recording.'],
+  ['reference', 'Background material rather than work.'],
+  ['runbook', 'Operational steps somebody will follow later.'],
+  ['polish', 'Works, but not finished to standard.'],
+  ['deferred', 'Consciously postponed.'],
+  ['go-no-go', 'Gates a decision to proceed.'],
+  ['dry-run', 'A rehearsal against non-production.'],
+  ['rehearsal', 'Practising the real thing end to end.'],
+  ['docs-drift', 'Documentation no longer matches reality.'],
+  ['observability', 'Metrics, logs, tracing, alerting.'],
+];
+
+// Create the tag vocabulary on first run after the closed vocabulary landed.
+// Project tags are seeded by normalizeProjectData from the tags each project
+// already uses; this promotes the universal ones out of project scope so they
+// are not duplicated, and persists the result.
+function seedTagRegistriesIfNeeded() {
+  if (fs.existsSync(GLOBAL_TAGS_FILE)) return;
+  const globals = UNIVERSAL_TAG_SEED.map(([name, description]) => ({ name, description }));
+  saveGlobalTags(globals);
+  const globalKeys = new Set(globals.map((t) => tagKey(t.name)));
+  let promoted = 0;
+  let seeded = 0;
+  for (const entry of loadRegistry()) {
+    let data;
+    try {
+      data = loadProject(entry.slug);   // normalize seeds .tags from usage
+    } catch (e) {
+      console.error('[tags] skipped ' + entry.slug + ': ' + e.message);
+      continue;
+    }
+    const before = data.tags.length;
+    data.tags = data.tags.filter((t) => !globalKeys.has(tagKey(t.name)));
+    promoted += before - data.tags.length;
+    seeded += data.tags.length;
+    persistProject(entry.slug, data);
+  }
+  console.log('[tags] seeded ' + globals.length + ' universal tags; ' +
+    seeded + ' project-scoped across all projects (' + promoted + ' promoted to universal)');
 }
 
 // One-time migration: fold a pre-existing single-project data/project.json
@@ -1206,13 +1362,163 @@ async function deleteItem(req, res, { slug, collection, id }) {
   res.end();
 }
 
+function validateTagName(errs, name) {
+  const v = String(name == null ? '' : name).trim();
+  if (!v) errs.add('name', 'is required');
+  else if (v.length > MAX_TAG_NAME) errs.add('name', 'must be at most ' + MAX_TAG_NAME + ' characters');
+  else if (!TAG_NAME_RE.test(v)) errs.add('name', 'may contain only letters, digits, spaces, hyphens and underscores');
+  return v;
+}
+
+/** How many tasks use each tag, across one project or all of them. */
+function tagUsage(slugs) {
+  const counts = new Map();
+  for (const slug of slugs) {
+    let data;
+    try { data = loadProject(slug); } catch (e) { continue; }
+    for (const t of data.tasks) {
+      for (const tag of t.tags) {
+        const k = tagKey(tag);
+        counts.set(k, (counts.get(k) || 0) + 1);
+      }
+    }
+  }
+  return counts;
+}
+
+// GET /api/v1/tags — the global vocabulary, with usage across every project.
+async function listGlobalTags(req, res) {
+  const slugs = loadRegistry().map((p) => p.slug);
+  const uses = tagUsage(slugs);
+  const tags = loadGlobalTags()
+    .map((t) => ({ ...t, scope: 'global', uses: uses.get(tagKey(t.name)) || 0 }))
+    .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
+  sendJson(res, 200, { tags, total: tags.length });
+}
+
+// POST /api/v1/tags — register a global tag.
+async function createGlobalTag(req, res) {
+  const body = await readBody(req);
+  const errs = new FieldErrors();
+  const name = validateTagName(errs, body.name);
+  const description = optionalString(errs, body, 'description', { max: 500 });
+  errs.throwIfAny();
+
+  const tag = await withLock('::tags', async () => {
+    const list = loadGlobalTags();
+    if (list.some((t) => tagKey(t.name) === tagKey(name))) {
+      throw new ApiError(409, 'tag_exists', 'a global tag named "' + name + '" already exists');
+    }
+    const created = description ? { name, description } : { name };
+    list.push(created);
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    saveGlobalTags(list);
+    return created;
+  });
+  sendJson(res, 201, Object.assign({ scope: 'global', uses: 0 }, tag),
+    { Location: API_BASE + '/tags/' + encodeURIComponent(tag.name) });
+}
+
+// DELETE /api/v1/tags/:name
+async function deleteGlobalTag(req, res, { name }) {
+  await withLock('::tags', async () => {
+    const list = loadGlobalTags();
+    const idx = list.findIndex((t) => tagKey(t.name) === tagKey(name));
+    if (idx === -1) throw notFound('no such global tag: ' + name);
+    // Same guard as workstreams: never leave a task pointing at a tag that no
+    // longer exists in any vocabulary.
+    const registry = loadRegistry();
+    const users = [];
+    for (const p of registry) {
+      let data;
+      try { data = loadProject(p.slug); } catch (e) { continue; }
+      const projectHasOwn = (data.tags || []).some((t) => tagKey(t.name) === tagKey(name));
+      if (projectHasOwn) continue;  // the project keeps its own copy, so it stays valid
+      for (const t of data.tasks) {
+        if (t.tags.some((x) => tagKey(x) === tagKey(name))) users.push(p.slug + '/' + t.id);
+      }
+    }
+    if (users.length) {
+      throw new ApiError(409, 'still_referenced',
+        'tag "' + name + '" is still used by ' + users.length + ' task(s): ' + users.slice(0, 10).join(', ') +
+        (users.length > 10 ? ', …' : ''));
+    }
+    list.splice(idx, 1);
+    saveGlobalTags(list);
+  });
+  res.writeHead(204);
+  res.end();
+}
+
 // GET /api/v1/projects/:slug/tags
+//
+// The vocabulary available to this project -- global plus project-scoped --
+// with usage counts. Pre-v1 this returned only the distinct strings in use,
+// which could not tell you what you were allowed to use.
 async function listTags(req, res, { slug }) {
   requireProject(slug);
   const data = loadProject(slug);
-  const set = new Set();
-  data.tasks.forEach((t) => t.tags.forEach((tag) => set.add(tag)));
-  sendJson(res, 200, { tags: Array.from(set).sort((a, b) => a.localeCompare(b)) });
+  const uses = tagUsage([slug]);
+  const tags = Array.from(vocabularyFor(data).values())
+    .map((t) => ({ ...t, uses: uses.get(tagKey(t.name)) || 0 }))
+    .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
+  sendJson(res, 200, {
+    tags,
+    total: tags.length,
+    // Surfaced so the sprawl is visible rather than something you have to go
+    // looking for.
+    unused: tags.filter((t) => t.uses === 0).map((t) => t.name),
+    singletons: tags.filter((t) => t.uses === 1).map((t) => t.name),
+  });
+}
+
+// POST /api/v1/projects/:slug/tags — register a project-scoped tag.
+async function createProjectTag(req, res, { slug }) {
+  requireProject(slug);
+  const body = await readBody(req);
+  const errs = new FieldErrors();
+  const name = validateTagName(errs, body.name);
+  const description = optionalString(errs, body, 'description', { max: 500 });
+  errs.throwIfAny();
+
+  const tag = await withProject(slug, ({ data, save }) => {
+    checkIfMatch(req, data);
+    if (vocabularyFor(data).has(tagKey(name))) {
+      throw new ApiError(409, 'tag_exists', 'tag "' + name + '" is already available to this project');
+    }
+    const created = description ? { name, description } : { name };
+    data.tags.push(created);
+    data.tags.sort((a, b) => a.name.localeCompare(b.name));
+    save();
+    return created;
+  });
+  sendJson(res, 201, Object.assign({ scope: 'project', uses: 0 }, tag), {
+    Location: API_BASE + '/projects/' + slug + '/tags/' + encodeURIComponent(tag.name),
+  });
+}
+
+// DELETE /api/v1/projects/:slug/tags/:name
+async function deleteProjectTag(req, res, { slug, name }) {
+  requireProject(slug);
+  await withProject(slug, ({ data, save }) => {
+    checkIfMatch(req, data);
+    const idx = (data.tags || []).findIndex((t) => tagKey(t.name) === tagKey(name));
+    if (idx === -1) {
+      const global = loadGlobalTags().some((t) => tagKey(t.name) === tagKey(name));
+      throw notFound(global
+        ? 'tag "' + name + '" is global, not project-scoped; delete it at /api/v1/tags/' + name
+        : 'no such project tag: ' + name);
+    }
+    const users = data.tasks.filter((t) => t.tags.some((x) => tagKey(x) === tagKey(name))).map((t) => t.id);
+    if (users.length) {
+      throw new ApiError(409, 'still_referenced',
+        'tag "' + name + '" is still used by ' + users.length + ' task(s): ' + users.join(', '));
+    }
+    data.tags.splice(idx, 1);
+    save();
+  });
+  res.writeHead(204);
+  res.end();
 }
 
 // GET /api/v1/projects/:slug/export?format=markdown|tasks.csv|risks.csv
@@ -1383,11 +1689,14 @@ const COLLECTION_NAMES = Object.keys(COLLECTIONS).join('|');
 const ROUTES = [
   { re: /^\/meta$/,                                  GET: getMeta },
   { re: /^\/overview$/,                              GET: getOverview },
+  { re: /^\/tags$/,                                  GET: listGlobalTags, POST: createGlobalTag },
+  { re: /^\/tags\/([^/]+)$/,                          params: ['name'], DELETE: deleteGlobalTag },
   { re: /^\/projects$/,                              GET: listProjects, POST: createProject },
   { re: /^\/projects\/([^/]+)$/,                     params: ['slug'],
     GET: getProject, PATCH: updateProject, DELETE: deleteProject },
   { re: /^\/projects\/([^/]+)\/state$/,              params: ['slug'], GET: getState },
-  { re: /^\/projects\/([^/]+)\/tags$/,               params: ['slug'], GET: listTags },
+  { re: /^\/projects\/([^/]+)\/tags$/,               params: ['slug'], GET: listTags, POST: createProjectTag },
+  { re: /^\/projects\/([^/]+)\/tags\/([^/]+)$/,       params: ['slug', 'name'], DELETE: deleteProjectTag },
   { re: /^\/projects\/([^/]+)\/export$/,             params: ['slug'], GET: exportProject },
   { re: new RegExp('^/projects/([^/]+)/(' + COLLECTION_NAMES + ')$'), params: ['slug', 'collection'],
     GET: listItems, POST: createItem },
@@ -1486,6 +1795,7 @@ const server = http.createServer((req, res) => {
 
 if (require.main === module) {
   migrateLegacyIfNeeded();
+  seedTagRegistriesIfNeeded();
   try {
     loadRegistry().forEach((p) => {
       try {

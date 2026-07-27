@@ -7,6 +7,8 @@ let PROJECTS = [];
 let CURRENT_SLUG = localStorage.getItem('tracker.project') || null;
 let currentView = localStorage.getItem('tracker.view') === 'board' ? 'board' : 'list';
 const expandedSubtasks = new Set();
+let editingTags = [];      // tags selected in the open task dialog
+let VOCAB = { tags: [] };  // tag vocabulary available to the current project
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, attrs, ...kids) => {
@@ -104,6 +106,7 @@ function papi(method, path, body) {
 async function refresh() {
   if (!CURRENT_SLUG) return;
   STATE = await papi('GET', 'state');
+  await loadVocabulary();
   render();
 }
 
@@ -681,11 +684,12 @@ function openTaskDialog(task) {
     f.priority.value = task.priority || 'medium';
     f.status.value = task.status || 'todo';
     f.notes.value = task.notes || '';
-    f.tags.value = (task.tags || []).join(', ');
     $('#cancelledReason').value = task.cancelledReason || '';
   } else {
     $('#cancelledReason').value = '';
   }
+  editingTags = task && Array.isArray(task.tags) ? task.tags.slice() : [];
+  renderTagPicker();
   setDescTab('write');
   renderSubtaskList();
   syncCancelledReasonVisibility();
@@ -790,6 +794,11 @@ function wire() {
   $('#descWriteTab').addEventListener('click', () => setDescTab('write'));
   $('#descPreviewTab').addEventListener('click', () => setDescTab('preview'));
 
+  $('#newTagAdd').addEventListener('click', addTagFromPicker);
+  $('#newTagName').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); addTagFromPicker(); }
+  });
+
   $('#subtaskAddBtn').addEventListener('click', addSubtaskFromInput);
   $('#subtaskInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); addSubtaskFromInput(); }
@@ -820,7 +829,7 @@ function wire() {
       priority: f.priority.value,
       status,
       notes: f.notes.value.trim(),
-      tags: f.tags.value.split(',').map((t) => t.trim()).filter(Boolean),
+      tags: editingTags.slice(),
       subtasks: editingSubtasks,
     };
     if (status === 'cancelled') {
@@ -1175,5 +1184,83 @@ async function renderHome(notice) {
     grid.append(el('p', { class: 'attnEmpty' }, 'No projects yet. Create one to start tracking work.'));
   } else {
     ov.projects.forEach((p) => grid.append(projectTile(p)));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tags
+//
+// The vocabulary is closed: a task can only carry tags registered globally or
+// in its project. So the dialog offers the vocabulary rather than a text box --
+// you cannot typo a tag into existence any more, which is what produced 44
+// distinct tags across 67 tasks with 18 used exactly once.
+// ---------------------------------------------------------------------------
+
+const MAX_TAGS = 4;
+
+async function loadVocabulary() {
+  try {
+    VOCAB = await papi('GET', 'tags');
+  } catch (err) {
+    VOCAB = { tags: [] };
+    console.warn('could not load tag vocabulary:', err.message);
+  }
+}
+
+function renderTagPicker() {
+  const wrap = $('#taskTagPicker');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const count = $('#taskTagCount');
+  if (count) {
+    count.textContent = editingTags.length + '/' + MAX_TAGS;
+    count.classList.toggle('atLimit', editingTags.length >= MAX_TAGS);
+  }
+
+  const chosen = new Set(editingTags.map((t) => t.toLowerCase()));
+  const available = VOCAB.tags || [];
+  if (!available.length) {
+    wrap.append(el('span', { class: 'muted' }, 'No tags defined yet. Add one below.'));
+    return;
+  }
+
+  available.forEach((t) => {
+    const on = chosen.has(t.name.toLowerCase());
+    // At the limit, everything not already chosen is disabled rather than
+    // hidden, so it is obvious why you cannot add a fifth.
+    const full = !on && editingTags.length >= MAX_TAGS;
+    const chip = el('button', {
+      type: 'button',
+      class: 'tagChip' + (on ? ' isOn' : '') + (t.scope === 'global' ? ' isGlobal' : '') + (full ? ' isFull' : ''),
+      title: (t.description ? t.description + ' — ' : '') +
+        (t.scope === 'global' ? 'available to all projects' : 'this project only') +
+        ' · used by ' + t.uses + ' task' + (t.uses === 1 ? '' : 's'),
+    }, t.name);
+    if (full) chip.disabled = true;
+    chip.onclick = () => {
+      if (on) editingTags = editingTags.filter((x) => x.toLowerCase() !== t.name.toLowerCase());
+      else if (editingTags.length < MAX_TAGS) editingTags.push(t.name);
+      renderTagPicker();
+    };
+    wrap.append(chip);
+  });
+}
+
+async function addTagFromPicker() {
+  const input = $('#newTagName');
+  const name = input.value.trim();
+  if (!name) { input.focus(); return; }
+  const scope = $('#newTagScope').value;
+  try {
+    // Global tags are shared, so they are registered once at the top level;
+    // project tags live in the project document.
+    if (scope === 'global') await api('POST', 'tags', { name });
+    else await papi('POST', 'tags', { name });
+    input.value = '';
+    await loadVocabulary();
+    if (editingTags.length < MAX_TAGS) editingTags.push(name);
+    renderTagPicker();
+  } catch (err) {
+    alert(err.message);
   }
 }

@@ -53,6 +53,7 @@ tags:
   - name: risks
   - name: workstreams
   - name: milestones
+  - name: tags
 
 paths:
   /meta:
@@ -224,24 +225,118 @@ paths:
               schema: { $ref: "#/components/schemas/ProjectState" }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /projects/{slug}/tags:
-    parameters:
-      - $ref: "#/components/parameters/slug"
+  /tags:
     get:
-      tags: [tasks]
-      operationId: listTags
-      summary: Distinct tags used by this project's tasks.
+      tags: [tags]
+      operationId: listGlobalTags
+      summary: The global tag vocabulary.
+      description: Tags available to every project, with usage counted across all of them.
       responses:
         "200":
           description: OK
           content:
             application/json:
-              schema:
-                type: object
-                required: [tags]
-                properties:
-                  tags: { type: array, items: { type: string } }
+              schema: { $ref: "#/components/schemas/TagList" }
+    post:
+      tags: [tags]
+      operationId: createGlobalTag
+      summary: Register a global tag.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 40, pattern: "^[A-Za-z0-9][A-Za-z0-9 _-]*$" }
+                description: { type: string, maxLength: 500 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Tag" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /tags/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [tags]
+      operationId: deleteGlobalTag
+      summary: Delete a global tag.
+      description: |
+        Refused with `409 still_referenced` while any task in any project carries
+        it, unless that project also defines the tag itself.
+      responses:
+        "204": { description: Deleted }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /projects/{slug}/tags:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+    get:
+      tags: [tags]
+      operationId: listTags
+      summary: The tag vocabulary available to this project.
+      description: |
+        Global tags plus this project's own, with usage counts. This is the
+        complete set of tags a task in this project may carry.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TagList" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [tags]
+      operationId: createProjectTag
+      summary: Register a tag scoped to this project.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 40, pattern: "^[A-Za-z0-9][A-Za-z0-9 _-]*$" }
+                description: { type: string, maxLength: 500 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Tag" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /projects/{slug}/tags/{name}:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [tags]
+      operationId: deleteProjectTag
+      summary: Delete a project-scoped tag.
+      description: Refused with `409 still_referenced` while a task in this project carries it.
+      parameters: [{ $ref: "#/components/parameters/ifMatch" }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /projects/{slug}/export:
     parameters:
@@ -906,6 +1001,36 @@ components:
           properties:
             maxBodyBytes: { type: integer }
 
+    Tag:
+      type: object
+      required: [name, scope]
+      properties:
+        name: { type: string }
+        scope:
+          type: string
+          enum: [global, project]
+          description: global = every project; project = this one only.
+        description: { type: string }
+        uses: { type: integer, description: Tasks currently carrying this tag. }
+
+    TagList:
+      type: object
+      required: [tags, total]
+      properties:
+        tags:
+          type: array
+          description: Most-used first.
+          items: { $ref: "#/components/schemas/Tag" }
+        total: { type: integer }
+        unused:
+          type: array
+          description: Names with zero uses. Present on the project endpoint.
+          items: { type: string }
+        singletons:
+          type: array
+          description: Names used by exactly one task -- the usual source of sprawl.
+          items: { type: string }
+
     TaskStatus:
       type: string
       enum: [todo, in_progress, blocked, done, cancelled]
@@ -1019,8 +1144,14 @@ components:
         cancelledReason: { type: string }
         notes: { type: string, maxLength: 20000 }
         tags:
+          description: |
+            At most 4. Every entry must already exist in the project's
+            vocabulary (see GET /projects/{slug}/tags) -- an unknown tag is a
+            422 naming the closest match. Matching is case-insensitive; a
+            comma-separated string is also accepted.
           oneOf:
             - type: array
+              maxItems: 4
               items: { type: string }
             - type: string
         subtasks:

@@ -98,6 +98,9 @@ const server = new McpServer(
       '- Setting a task to "cancelled" requires cancelled_reason.',
       '- update_* tools are partial: send only the fields you want to change.',
       '- To avoid clobbering a concurrent edit, pass the etag from a read as if_match.',
+      '- Tags are a CLOSED vocabulary and a task may carry at most 4. Call list_tags',
+      '  to see what is allowed; register a genuinely new one with create_tag rather',
+      '  than inventing it inline, which just fails validation.',
     ].join('\n'),
   }
 );
@@ -285,11 +288,49 @@ server.registerTool('delete_task', {
 }));
 
 server.registerTool('list_tags', {
-  title: 'List tags',
-  description: 'Distinct tags in use across a project\'s tasks, sorted.',
+  title: 'List available tags',
+  description: 'The tag vocabulary a project may use — global tags plus its own — with usage counts, and which are unused or used only once. Tags are a CLOSED vocabulary: a task can only carry tags from this list, so check here before setting any.',
   inputSchema: { slug: slugArg },
   annotations: { readOnlyHint: true, openWorldHint: true },
 }, handler(async ({ slug }) => asText((await client.get(`/projects/${slug}/tags`)).data)));
+
+server.registerTool('create_tag', {
+  title: 'Register a tag',
+  description: 'Add a tag to the vocabulary so tasks can use it. Scope "global" makes it available to every project; "project" keeps it to one. Only do this for a genuinely new concept — check list_tags first, since near-duplicates are what caused tag sprawl.',
+  inputSchema: {
+    name: z.string().min(1).max(40).describe('Letters, digits, spaces, hyphens and underscores.'),
+    scope: z.enum(['project', 'global']).describe('"global" = every project; "project" = just this one.'),
+    slug: z.string().optional().describe('Project slug. Required when scope is "project".'),
+    description: z.string().max(500).optional().describe('What the tag means, so it is used consistently.'),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+}, handler(async ({ name, scope, slug, description }) => {
+  if (scope === 'project' && !slug) {
+    return { isError: true, content: [{ type: 'text', text: 'slug is required when scope is "project".' }] };
+  }
+  const path = scope === 'global' ? '/tags' : `/projects/${slug}/tags`;
+  return asText((await client.post(path, defined({ name, description }))).data);
+}));
+
+server.registerTool('delete_tag', {
+  title: 'Delete a tag',
+  description: 'Remove a tag from the vocabulary. Refused if any task still carries it — untag those tasks first. Use this to prune tags that are unused or used only once.',
+  inputSchema: {
+    name: z.string().describe('Tag name.'),
+    scope: z.enum(['project', 'global']),
+    slug: z.string().optional().describe('Project slug. Required when scope is "project".'),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+}, handler(async ({ name, scope, slug }) => {
+  if (scope === 'project' && !slug) {
+    return { isError: true, content: [{ type: 'text', text: 'slug is required when scope is "project".' }] };
+  }
+  const path = scope === 'global'
+    ? `/tags/${encodeURIComponent(name)}`
+    : `/projects/${slug}/tags/${encodeURIComponent(name)}`;
+  await client.del(path);
+  return asText({ deleted: name, scope });
+}));
 
 // ---------------------------------------------------------------------------
 // Risks

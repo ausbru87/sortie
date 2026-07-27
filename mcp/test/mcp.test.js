@@ -42,6 +42,8 @@ const SEED = {
     { id: 'T1', title: 'Existing task', workstream: 'WS1', milestone: 'M1', owner: 'Austen', due: '', priority: 'high', status: 'todo', notes: '', tags: ['seed'], subtasks: [] },
   ],
   risks: [{ id: 'R1', risk: 'A seeded risk', impact: 'high', status: 'open', mitigation: '' }],
+  // Tags are a closed vocabulary, so the fixture declares the ones its tests use.
+  tags: [{ name: 'seed' }, { name: 'mcp' }, { name: 'test' }],
 };
 
 async function startTracker(env = {}) {
@@ -124,8 +126,8 @@ describe('mcp server against a live tracker', () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     const expected = [
-      'create_milestone', 'create_project', 'create_risk', 'create_task', 'create_workstream',
-      'delete_milestone', 'delete_project', 'delete_risk', 'delete_task', 'delete_workstream',
+      'create_milestone', 'create_project', 'create_risk', 'create_tag', 'create_task', 'create_workstream',
+      'delete_milestone', 'delete_project', 'delete_risk', 'delete_tag', 'delete_task', 'delete_workstream',
       'export_project', 'get_overview', 'get_project', 'get_project_state', 'get_task',
       'list_milestones', 'list_projects', 'list_risks', 'list_tags', 'list_tasks', 'list_workstreams',
       'update_milestone', 'update_project', 'update_risk', 'update_task', 'update_workstream',
@@ -357,9 +359,39 @@ describe('mcp server against a live tracker', () => {
     assert.match(csv.split('\n')[0], /^id,title,workstream/);
   });
 
-  test('list_tags works', async () => {
+  test('list_tags returns the vocabulary with scope and usage', async () => {
     const out = jsonOf(await client.callTool({ name: 'list_tags', arguments: { slug: 'mcp-seed' } }));
-    assert.ok(out.tags.includes('seed'));
+    const seed = out.tags.find((t) => t.name === 'seed');
+    assert.ok(seed, `expected the seeded tag, got ${out.tags.map((t) => t.name)}`);
+    assert.equal(seed.scope, 'project');
+    assert.equal(seed.uses, 1);
+  });
+
+  test('create_tag then use it; an unregistered tag is refused', async () => {
+    const bad = await client.callTool({
+      name: 'create_task', arguments: { slug: 'mcp-seed', title: 'bad tag', tags: ['nonexistent'] },
+    });
+    assert.match(errorTextOf(bad), /unknown tag/);
+
+    jsonOf(await client.callTool({
+      name: 'create_tag', arguments: { name: 'from-mcp', scope: 'project', slug: 'mcp-seed' },
+    }));
+    const ok = jsonOf(await client.callTool({
+      name: 'create_task', arguments: { slug: 'mcp-seed', title: 'good tag', tags: ['from-mcp'] },
+    }));
+    assert.deepEqual(ok.tags, ['from-mcp']);
+  });
+
+  test('create_tag with project scope and no slug fails clearly', async () => {
+    const r = await client.callTool({ name: 'create_tag', arguments: { name: 'x', scope: 'project' } });
+    assert.match(errorTextOf(r), /slug is required/);
+  });
+
+  test('delete_tag refuses while a task still carries it', async () => {
+    const r = await client.callTool({
+      name: 'delete_tag', arguments: { name: 'from-mcp', scope: 'project', slug: 'mcp-seed' },
+    });
+    assert.match(errorTextOf(r), /still_referenced/);
   });
 
   test('resources list one entry per project and read as Markdown', async () => {

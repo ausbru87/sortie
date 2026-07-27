@@ -208,7 +208,18 @@
           <div class="field"><label>Status</label>
             <select name="status" id="taskStatus"><option value="todo" selected>To do</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="done">Done</option><option value="cancelled">Cancelled</option></select>
           </div>
-          <div class="field"><label>Tags <span class="hint">(comma separated)</span></label><input name="tags" id="taskTags" placeholder="e.g. infra, urgent" /></div>
+          <div class="field">
+            <label>Tags <span class="hint" id="taskTagCount"></span></label>
+            <div id="taskTagPicker" class="tagPicker"></div>
+            <div class="tagPickerFoot">
+              <input type="text" id="newTagName" placeholder="New tag name" maxlength="40" />
+              <select id="newTagScope" title="Where the new tag lives">
+                <option value="project">this project</option>
+                <option value="global">all projects</option>
+              </select>
+              <button type="button" class="ghost" id="newTagAdd">Add tag</button>
+            </div>
+          </div>
         </div>
 
         <div class="field hidden" id="cancelledReasonField">
