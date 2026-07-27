@@ -1206,6 +1206,14 @@ describe('tag vocabulary', () => {
     assert.equal(again.body.error.code, 'tag_exists');
   });
 
+  test('a tag may be namespaced with a colon', async () => {
+    // vendor:/partner: keep an orthogonal dimension out of the assignee field.
+    const r = await s.api('POST', '/projects/seed/tags', { name: 'vendor:acme' });
+    assert.equal(r.status, 201);
+    const t = await s.api('POST', '/projects/seed/tasks', { title: 'vendored', tags: ['vendor:acme'] });
+    assert.deepEqual(t.body.tags, ['vendor:acme']);
+  });
+
   test('tag names are validated', async () => {
     for (const bad of ['', '   ', 'has/slash', 'x'.repeat(41)]) {
       const r = await s.api('POST', '/projects/seed/tags', { name: bad });

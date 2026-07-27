@@ -76,7 +76,10 @@ const PERSON_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/;
 
 const MAX_TAGS_PER_TASK = 4;
 const MAX_TAG_NAME = 40;
-const TAG_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]*$/;
+// Colons are allowed so tags can be namespaced: vendor:rapidfort,
+// partner:sosi. A vendor is not an assignee -- it is something you filter by --
+// and a namespace keeps that dimension separable from ordinary tags.
+const TAG_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 :_-]*$/;
 
 const MAX_SUBTASKS = 500;
 // A subtask is a one-line title plus optional detail. The title cap is set
@@ -1473,7 +1476,7 @@ function validateTagName(errs, name) {
   const v = String(name == null ? '' : name).trim();
   if (!v) errs.add('name', 'is required');
   else if (v.length > MAX_TAG_NAME) errs.add('name', 'must be at most ' + MAX_TAG_NAME + ' characters');
-  else if (!TAG_NAME_RE.test(v)) errs.add('name', 'may contain only letters, digits, spaces, hyphens and underscores');
+  else if (!TAG_NAME_RE.test(v)) errs.add('name', 'may contain only letters, digits, spaces, colons, hyphens and underscores');
   return v;
 }
 
