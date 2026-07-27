@@ -129,7 +129,7 @@ for high-frequency independent edits.
 | `DELETE` | `/api/v1/people/{name}` | Remove someone. `409` while still assigned. |
 | `GET/POST` | `/api/v1/tags` | The global tag vocabulary / register a global tag. |
 | `PATCH` | `/api/v1/tags/{name}` | Rename (cascades everywhere), merge, demote to one project, or set description. |
-| `DELETE` | `/api/v1/tags/{name}` | Remove a global tag. `409` while in use. |
+| `DELETE` | `/api/v1/tags/{name}` | Remove a global tag. `409` while in use; `?force=true` untags first. |
 
 ### Overview
 
@@ -166,7 +166,7 @@ zeroed counts rather than failing the whole response.
 | `GET` | `/api/v1/projects/{slug}/state` | The entire project document. Carries `ETag`. |
 | `GET/POST` | `/api/v1/projects/{slug}/tags` | The vocabulary this project may use / register a project-scoped tag. |
 | `PATCH` | `/api/v1/projects/{slug}/tags/{name}` | Rename, merge, promote to global, or set description. |
-| `DELETE` | `/api/v1/projects/{slug}/tags/{name}` | Remove a project tag. `409` while in use. |
+| `DELETE` | `/api/v1/projects/{slug}/tags/{name}` | Remove a project tag. `409` while in use; `?force=true` untags first. |
 | `GET` | `/api/v1/projects/{slug}/export` | `?format=markdown\|tasks.csv\|risks.csv`. Returns text. |
 
 `cloneFrom` copies workstreams and milestones from an existing project, not its
@@ -261,8 +261,15 @@ per-tag `uses`, plus `unused` and `singletons` lists so the sprawl is visible.
 The bundled UI exposes all of this at **`/admin`** — both scopes on one page,
 since promote/demote moves a tag between them.
 
-Deleting a tag is refused with `409 still_referenced` while any task carries it —
-so **renaming is the only way to change a tag in use**, and it cascades:
+Deleting a tag is refused with `409 still_referenced` while any task carries it.
+That is the default so a script or an agent cannot strip a tag off eighteen
+tasks as a side effect of tidying. Add **`?force=true`** to do it deliberately:
+the tag is removed from every task carrying it and then deleted, and the
+response is `200` with `{ deleted, untagged, … }` instead of a bare `204`. The
+tasks themselves are never deleted.
+
+Renaming also cascades, and is the right move when the tag should survive under
+a different name:
 
 | Body | Effect |
 |---|---|

@@ -406,22 +406,24 @@ server.registerTool('create_tag', {
 
 server.registerTool('delete_tag', {
   title: 'Delete a tag',
-  description: 'Remove a tag from the vocabulary. Refused if any task still carries it — untag those tasks first. Use this to prune tags that are unused or used only once.',
+  description: 'Remove a tag from the vocabulary. Refused if any task still carries it, unless you pass force. Use list_tags to see the usage count first — with force this strips the tag off every task that has it, which is not undoable.',
   inputSchema: {
     name: z.string().describe('Tag name.'),
     scope: z.enum(['project', 'global']),
     slug: z.string().optional().describe('Project slug. Required when scope is "project".'),
+    force: z.boolean().optional()
+      .describe('Remove the tag from every task carrying it, then delete. Without this a tag in use is refused. The tasks themselves are never deleted.'),
   },
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
-}, handler(async ({ name, scope, slug }) => {
+}, handler(async ({ name, scope, slug, force }) => {
   if (scope === 'project' && !slug) {
     return { isError: true, content: [{ type: 'text', text: 'slug is required when scope is "project".' }] };
   }
-  const path = scope === 'global'
+  const base = scope === 'global'
     ? `/tags/${encodeURIComponent(name)}`
     : `/projects/${slug}/tags/${encodeURIComponent(name)}`;
-  await client.del(path);
-  return asText({ deleted: name, scope });
+  const { data } = await client.del(base + (force ? '?force=true' : ''));
+  return asText(data || { deleted: name, scope });
 }));
 
 // ---------------------------------------------------------------------------

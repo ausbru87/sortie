@@ -450,11 +450,19 @@ describe('mcp server against a live tracker', () => {
     assert.match(errorTextOf(r), /slug is required/);
   });
 
-  test('delete_tag refuses while a task still carries it', async () => {
+  test('delete_tag refuses while a task still carries it, unless forced', async () => {
     const r = await client.callTool({
       name: 'delete_tag', arguments: { name: 'from-mcp', scope: 'project', slug: 'mcp-seed' },
     });
     assert.match(errorTextOf(r), /still_referenced/);
+
+    // force is the deliberate version: untag, then delete.
+    const forced = jsonOf(await client.callTool({
+      name: 'delete_tag', arguments: { name: 'from-mcp', scope: 'project', slug: 'mcp-seed', force: true },
+    }));
+    assert.equal(forced.untagged, 1);
+    const tags = jsonOf(await client.callTool({ name: 'list_tags', arguments: { slug: 'mcp-seed' } }));
+    assert.ok(!tags.tags.some((t) => t.name === 'from-mcp'));
   });
 
   test('resources list one entry per project and read as Markdown', async () => {

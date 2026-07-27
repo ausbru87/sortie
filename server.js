@@ -1561,35 +1561,56 @@ async function createGlobalTag(req, res) {
     { Location: API_BASE + '/tags/' + encodeURIComponent(tag.name) });
 }
 
-// DELETE /api/v1/tags/:name
+/** Strip a tag from every task in `slug`. Returns how many tasks changed. */
+function untagProject(slug, name) {
+  const data = loadProject(slug);
+  let n = 0;
+  for (const t of data.tasks) {
+    const next = t.tags.filter((x) => tagKey(x) !== tagKey(name));
+    if (next.length !== t.tags.length) { t.tags = next; n += 1; }
+  }
+  if (n) persistProject(slug, data);
+  return n;
+}
+
+// DELETE /api/v1/tags/:name[?force=true]
+//
+// Refused by default while the tag is in use -- an agent or a script should not
+// strip a tag off eighteen tasks as a side effect of tidying a vocabulary.
+// `force=true` is the deliberate version: it untags first, then deletes, and
+// reports what it touched.
 async function deleteGlobalTag(req, res, { name }) {
-  await withLock('::tags', async () => {
+  const force = getQuery(req).get('force') === 'true';
+  const out = await withLock('::tags', async () => {
     const list = loadGlobalTags();
     const idx = list.findIndex((t) => tagKey(t.name) === tagKey(name));
     if (idx === -1) throw notFound('no such global tag: ' + name);
-    // Same guard as workstreams: never leave a task pointing at a tag that no
-    // longer exists in any vocabulary.
-    const registry = loadRegistry();
+
+    // A project that defines the tag itself keeps it valid, so it is neither a
+    // blocker nor something to strip.
+    const affected = [];
     const users = [];
-    for (const p of registry) {
+    for (const p of loadRegistry()) {
       let data;
       try { data = loadProject(p.slug); } catch (e) { continue; }
-      const projectHasOwn = (data.tags || []).some((t) => tagKey(t.name) === tagKey(name));
-      if (projectHasOwn) continue;  // the project keeps its own copy, so it stays valid
-      for (const t of data.tasks) {
-        if (t.tags.some((x) => tagKey(x) === tagKey(name))) users.push(p.slug + '/' + t.id);
-      }
+      if ((data.tags || []).some((t) => tagKey(t.name) === tagKey(name))) continue;
+      const hits = data.tasks.filter((t) => t.tags.some((x) => tagKey(x) === tagKey(name)));
+      if (hits.length) affected.push(p.slug);
+      hits.forEach((t) => users.push(p.slug + '/' + t.id));
     }
-    if (users.length) {
+    if (users.length && !force) {
       throw new ApiError(409, 'still_referenced',
         'tag "' + name + '" is still used by ' + users.length + ' task(s): ' + users.slice(0, 10).join(', ') +
-        (users.length > 10 ? ', …' : ''));
+        (users.length > 10 ? ', …' : '') + '. Re-send with ?force=true to remove it from them and delete it.');
     }
+    let untagged = 0;
+    for (const slug of affected) untagged += untagProject(slug, name);
     list.splice(idx, 1);
     saveGlobalTags(list);
+    return { deleted: name, scope: 'global', untagged, projects: affected };
   });
-  res.writeHead(204);
-  res.end();
+  if (!force) { res.writeHead(204); return res.end(); }
+  sendJson(res, 200, out);
 }
 
 
@@ -1926,10 +1947,11 @@ async function createProjectTag(req, res, { slug }) {
   });
 }
 
-// DELETE /api/v1/projects/:slug/tags/:name
+// DELETE /api/v1/projects/:slug/tags/:name[?force=true]
 async function deleteProjectTag(req, res, { slug, name }) {
   requireProject(slug);
-  await withProject(slug, ({ data, save }) => {
+  const force = getQuery(req).get('force') === 'true';
+  const out = await withProject(slug, ({ data, save }) => {
     checkIfMatch(req, data);
     const idx = (data.tags || []).findIndex((t) => tagKey(t.name) === tagKey(name));
     if (idx === -1) {
@@ -1939,15 +1961,18 @@ async function deleteProjectTag(req, res, { slug, name }) {
         : 'no such project tag: ' + name);
     }
     const users = data.tasks.filter((t) => t.tags.some((x) => tagKey(x) === tagKey(name))).map((t) => t.id);
-    if (users.length) {
+    if (users.length && !force) {
       throw new ApiError(409, 'still_referenced',
-        'tag "' + name + '" is still used by ' + users.length + ' task(s): ' + users.join(', '));
+        'tag "' + name + '" is still used by ' + users.length + ' task(s): ' + users.join(', ') +
+        '. Re-send with ?force=true to remove it from them and delete it.');
     }
+    for (const t of data.tasks) t.tags = t.tags.filter((x) => tagKey(x) !== tagKey(name));
     data.tags.splice(idx, 1);
     save();
+    return { deleted: name, scope: 'project', untagged: users.length, tasks: users };
   });
-  res.writeHead(204);
-  res.end();
+  if (!force) { res.writeHead(204); return res.end(); }
+  sendJson(res, 200, out);
 }
 
 // GET /api/v1/projects/:slug/export?format=markdown|tasks.csv|risks.csv

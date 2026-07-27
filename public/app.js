@@ -1614,7 +1614,11 @@ function tagRow(t, scope) {
   const path = scope === 'global'
     ? 'tags/' + encodeURIComponent(t.name)
     : 'projects/' + adminSlug + '/tags/' + encodeURIComponent(t.name);
-  const call = (method, body) => (scope === 'global' ? api : api)(method, path, body);
+  // `method` may carry a query string ("DELETE?force=true"); split it back out.
+  const call = (methodAndQuery, body) => {
+    const [method, query] = String(methodAndQuery).split('?');
+    return api(method, path + (query ? '?' + query : ''), body);
+  };
 
   const actions = [
     ['Rename', () => {
@@ -1638,9 +1642,15 @@ function tagRow(t, scope) {
     }]);
   }
   actions.push(['Delete', () => {
-    if (confirm('Delete "' + t.name + '"?' + (t.uses ? '\n\nIt is on ' + t.uses + ' task(s), so this will be refused.' : ''))) {
-      adminDo(() => call('DELETE'));
-    }
+    // In use, deleting cascades: say exactly what it will do rather than
+    // refusing and leaving the user to work out the route.
+    const n = t.uses;
+    const msg = n
+      ? 'Delete "' + t.name + '"?\n\nIt is on ' + n + ' task' + (n === 1 ? '' : 's') +
+        '. The tag will be removed from ' + (n === 1 ? 'that task' : 'those tasks') + ' and then deleted.\n\n' +
+        'The task' + (n === 1 ? '' : 's') + ' will not be deleted.'
+      : 'Delete "' + t.name + '"?\n\nNothing is using it.';
+    if (confirm(msg)) adminDo(() => call('DELETE' + (n ? '?force=true' : '')));
   }, true]);
 
   const chip = el('span', { class: 'tagChip isOn adminChip' });

@@ -1278,12 +1278,56 @@ describe('tag vocabulary', () => {
     }
   });
 
-  test('a tag still in use cannot be deleted', async () => {
+  test('a tag still in use is not deleted by accident', async () => {
     await s.api('POST', '/projects/seed/tags', { name: 'in-use' });
     await s.api('POST', '/projects/seed/tasks', { title: 'holder', tags: ['in-use'] });
     const r = await s.api('DELETE', '/projects/seed/tags/in-use');
     assert.equal(r.status, 409);
     assert.equal(r.body.error.code, 'still_referenced');
+    // The refusal has to name the way forward, or it is a dead end.
+    assert.match(r.body.error.message, /force=true/);
+  });
+
+  test('force deletes a project tag and untags the tasks carrying it', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'doomed' });
+    const a = await s.api('POST', '/projects/seed/tasks', { title: 'a', tags: ['doomed', 'alpha'] });
+    const b = await s.api('POST', '/projects/seed/tasks', { title: 'b', tags: ['doomed'] });
+
+    const r = await s.api('DELETE', '/projects/seed/tags/doomed?force=true');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.untagged, 2);
+
+    // Tasks survive; only the tag leaves them.
+    assert.deepEqual((await s.api('GET', `/projects/seed/tasks/${a.body.id}`)).body.tags, ['alpha']);
+    assert.deepEqual((await s.api('GET', `/projects/seed/tasks/${b.body.id}`)).body.tags, []);
+    assert.ok(!(await s.api('GET', '/projects/seed/tags')).body.tags.some((t) => t.name === 'doomed'));
+  });
+
+  test('force on an unused tag still works and reports zero', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'untouched' });
+    const r = await s.api('DELETE', '/projects/seed/tags/untouched?force=true');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.untagged, 0);
+  });
+
+  test('force deletes a global tag across every project', async () => {
+    await s.api('POST', '/tags', { name: 'everywhere' });
+    await s.api('POST', '/projects', { name: 'Far' });
+    const a = await s.api('POST', '/projects/seed/tasks', { title: 'here', tags: ['everywhere'] });
+    const b = await s.api('POST', '/projects/far/tasks', { title: 'there', tags: ['everywhere'] });
+
+    const r = await s.api('DELETE', '/tags/everywhere?force=true');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.untagged, 2, 'both projects');
+    assert.deepEqual((await s.api('GET', `/projects/seed/tasks/${a.body.id}`)).body.tags, []);
+    assert.deepEqual((await s.api('GET', `/projects/far/tasks/${b.body.id}`)).body.tags, []);
+  });
+
+  test('deleting without force still returns a bare 204 when unused', async () => {
+    await s.api('POST', '/projects/seed/tags', { name: 'quiet' });
+    const r = await s.api('DELETE', '/projects/seed/tags/quiet');
+    assert.equal(r.status, 204);
+    assert.equal(r.text, '');
   });
 
   test('an unused tag deletes cleanly', async () => {
