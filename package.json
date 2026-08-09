@@ -1,14 +1,14 @@
 {
   "name": "project-tracker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Zero-dependency, self-hosted, multi-project task tracker. Node built-ins only.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/api.test.js"
+    "test": "node --test test/*.test.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.5"
   }
 }

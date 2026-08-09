@@ -37,18 +37,56 @@ body is ignored.
 
 ## Authentication
 
-Off by default. Start the server with `API_TOKEN` set and every `/api/v1/**`
-request then needs:
+Off by default (open instance). Auth becomes required when any of these is true:
+
+- `API_TOKEN` is set (legacy shared bearer),
+- at least one user exists in `data/tracker.db`,
+- `AUTH_REQUIRED=1`.
+
+Every protected `/api/v1/**` request then needs:
 
 ```
 Authorization: Bearer <token>
 ```
 
+The bearer may be either:
+
+1. **A user session** from `POST /auth/login`, `POST /auth/setup`, or OIDC callback, or
+2. **The legacy `API_TOKEN`**, which acts as an instance admin (useful for MCP / automation).
+
+Public without a credential: `GET /healthz`, `GET /meta`, and `/auth/providers`,
+`/auth/setup`, `/auth/login`, `/auth/oidc/*`.
+
 - Missing or malformed header → `401 unauthorized` (with a `WWW-Authenticate` challenge).
-- Present but wrong → `403 forbidden`. Compared in constant time.
+- Present but wrong → `403 forbidden`.
 - `GET /healthz` is **always open** so a container probe needs no credential.
 
-Discover which mode an instance is in via `authRequired` on `GET /api/v1/meta`.
+### Multi-user (username/password + OIDC)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/auth/providers` | Password + SSO providers; `setupAvailable` |
+| `POST` | `/auth/setup` | Create the first admin (only when zero users) |
+| `POST` | `/auth/login` | `{ username, password }` → `{ token, user }` |
+| `POST` | `/auth/logout` | Revoke the current session |
+| `GET` | `/auth/me` | Current user + project memberships |
+| `GET` | `/auth/oidc/start` | Redirect to GitHub / Authelia / Keycloak / OIDC |
+| `GET` | `/auth/oidc/callback` | Code exchange → redirect to `/login?token=…` |
+| `GET/POST` | `/users` | List / create users (instance admin) |
+| `PATCH/DELETE` | `/users/:id` | Update / delete (instance admin) |
+| `GET/POST` | `/projects/:slug/members` | List / add members (viewer / owner) |
+| `PATCH/DELETE` | `/projects/:slug/members/:userId` | Change role / remove (owner) |
+
+Project roles: `owner` > `editor` > `viewer`. Instance role `admin` bypasses
+project membership. Creating a project makes the caller its `owner`. Overview and
+project lists only include projects the caller can see.
+
+OIDC env: `OIDC_PROVIDER` (`github` \| `authelia` \| `keycloak` \| `oidc`),
+`OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`
+(or `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`). Bootstrap:
+`BOOTSTRAP_ADMIN_USER` + `BOOTSTRAP_ADMIN_PASSWORD`.
+
+Discover mode via `authRequired` / `multiUser` / `setupAvailable` on `GET /meta`.
 
 ## Errors
 

@@ -1,7 +1,8 @@
 # Project Tracker
 
 A zero-dependency, single-binary-feel Node.js project tracker. Runs on any host with
-Node 18+. No `npm install`, no database, no external services.
+Node 22.5+. No `npm install`, no external services. Project documents stay as
+portable JSON; multi-user auth and project ACLs use SQLite (`data/tracker.db`).
 
 - A dashboard at `/` showing every project plus what needs attention now:
   overdue, due soon, blocked, and open risks across all of them.
@@ -19,7 +20,9 @@ Node 18+. No `npm install`, no database, no external services.
   regenerated on every save.
 - Documented, versioned HTTP API at `/api/v1` — see **[docs/api.md](docs/api.md)**
   and **[openapi.yaml](openapi.yaml)**.
-- Optional bearer-token auth, ETag/`If-Match` optimistic concurrency.
+- Optional auth: shared `API_TOKEN`, per-user username/password, or OIDC SSO
+  (GitHub, Authelia, Keycloak). Project-level roles: owner / editor / viewer.
+- ETag/`If-Match` optimistic concurrency.
 - An **[MCP server](mcp/)** so agents can drive the tracker.
 - Installable as a **PWA** — works on an iPhone home screen, offline-tolerant.
 
@@ -41,6 +44,7 @@ That is the entire install. Node's standard library is the only dependency.
 
 ```
 data/
+  tracker.db                      # users, sessions, OIDC links, project memberships
   registry.json                   # list of projects (slug, name, color, archived)
   projects/
     <slug>.json                   # per-project state (tasks/workstreams/milestones/risks)
@@ -193,7 +197,7 @@ Regenerate after changing the glyph or `--accent`.
 ## Tests
 
 ```sh
-npm test            # API suite  (node --test, no dependencies)
+npm test            # API + auth suites  (node --test, no dependencies)
 cd mcp && npm test  # MCP suite  (needs npm install first)
 ```
 
@@ -201,10 +205,40 @@ The API suite spawns real server processes against scratch directories under
 `os.tmpdir()`, so it never touches your `data/`. The MCP suite additionally drives
 a real stdio session — nothing is mocked.
 
+## Multi-user auth
+
+Open by default (same as before). To turn on accounts:
+
+```sh
+# Option A — create the first admin via the UI at /login, or:
+curl -X POST http://localhost:4173/api/v1/auth/setup \
+  -H 'content-type: application/json' \
+  -d '{"username":"admin","password":"choose-a-long-password"}'
+
+# Option B — bootstrap on boot:
+BOOTSTRAP_ADMIN_USER=admin BOOTSTRAP_ADMIN_PASSWORD=choose-a-long-password node server.js
+
+# Option C — OIDC (Keycloak example):
+OIDC_PROVIDER=keycloak \
+OIDC_ISSUER=https://sso.example/realms/main \
+OIDC_CLIENT_ID=tracker \
+OIDC_CLIENT_SECRET=… \
+OIDC_REDIRECT_URI=https://tracker.example/api/v1/auth/oidc/callback \
+node server.js
+```
+
+GitHub App / OAuth App: set `OIDC_PROVIDER=github` (or `GITHUB_CLIENT_ID` /
+`GITHUB_CLIENT_SECRET`) and `OIDC_REDIRECT_URI`. Authelia uses standard OIDC
+discovery from `OIDC_ISSUER`.
+
+Project access is membership-based (`owner` / `editor` / `viewer`). Instance
+admins manage users and global tags/people/settings. The legacy `API_TOKEN` still
+works as a service admin for MCP.
+
 ## Deployment
 
 The recommended shape is a systemd service (or equivalent) on any small VM,
-container, or workspace with Node 18+:
+container, or workspace with Node 22.5+:
 
 ```ini
 # /etc/systemd/system/project-tracker.service
@@ -231,15 +265,14 @@ If you want TLS or a public hostname, front it with `nginx`, `caddy`, or
 
 ### Container
 
-`node:20-alpine` (or any Node 18+ base) is sufficient — see the bundled
-[`Dockerfile`](Dockerfile). Note it copies `openapi.yaml` as well
-as the code — the server serves that file at `GET /openapi.yaml`, so leaving it
-out makes the spec endpoint 404.
+`node:22-alpine` is the bundled base — see [`Dockerfile`](Dockerfile). Note it
+copies `openapi.yaml` and `lib/` as well as the code — the server serves the
+spec at `GET /openapi.yaml`, so leaving it out makes that endpoint 404.
 
 Mount `/app/data` as a volume so state persists across restarts. `exports/` is
 regenerated and does not need to be mounted. The image's `HEALTHCHECK` uses
-`GET /healthz`, which is open even when `API_TOKEN` is set and reads no project
-data — so a corrupt project file can't make the container look dead.
+`GET /healthz`, which is open even when auth is on and reads no project data —
+so a corrupt project file can't make the container look dead.
 
 ## Environment variables
 
@@ -247,14 +280,20 @@ data — so a corrupt project file can't make the container look dead.
 |---|---|---|
 | `PORT` | `4173` | Listening port. |
 | `HOST` | `0.0.0.0` | Listening interface. |
-| `API_TOKEN` | *(unset)* | Set to require `Authorization: Bearer <token>` on `/api/v1/**`. Unset = open, as before. `GET /healthz` stays open either way. |
-| `CORS_ORIGIN` | *(unset)* | Set to enable CORS for that one origin and answer preflights. Off by default; the bundled UI is same-origin. |
+| `API_TOKEN` | *(unset)* | Shared bearer; acts as instance admin when multi-user is on. |
+| `AUTH_REQUIRED` | *(unset)* | `1` forces auth even before any user exists (setup/OIDC still public). |
+| `BOOTSTRAP_ADMIN_USER` / `BOOTSTRAP_ADMIN_PASSWORD` | *(unset)* | Create the first admin on boot when the user table is empty. |
+| `OIDC_PROVIDER` | *(unset)* | `github`, `authelia`, `keycloak`, or `oidc`. |
+| `OIDC_ISSUER` | *(unset)* | Issuer URL for Authelia / Keycloak / generic OIDC. |
+| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | *(unset)* | OIDC client credentials. |
+| `OIDC_REDIRECT_URI` | *(unset)* | Must match the IdP app config (`…/api/v1/auth/oidc/callback`). |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | *(unset)* | Aliases for GitHub OAuth. |
+| `CORS_ORIGIN` | *(unset)* | Set to enable CORS for that one origin and answer preflights. |
 | `MAX_BODY_BYTES` | `1048576` | Request body ceiling; over it returns `413`. |
 | `LOG_REQUESTS` | `1` | `0` silences the per-request log line (`/healthz` is never logged). |
-| `DATA_DIR` | `./data` | Durable state. Override mainly for tests. |
+| `DATA_DIR` | `./data` | Durable state (JSON projects + `tracker.db`). |
 | `EXPORTS_DIR` | `./exports` | Derived output. Override mainly for tests. |
-
-`API_TOKEN` is the only secret. There is no other configuration.
+| `SESSION_TTL_MS` | `14d` | User session lifetime in milliseconds. |
 
 ## Backing up
 

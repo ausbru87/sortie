@@ -271,6 +271,26 @@ main { padding: 24px 28px; max-width: 1200px; margin: 0 auto; }
 
 .hidden { display: none !important; }
 
+/* Auth */
+.authChip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--muted, #8a8680);
+}
+.loginPanel {
+  max-width: 420px;
+  margin: 10vh auto 0;
+  padding: 0 8px 48px;
+}
+.loginForm { display: flex; flex-direction: column; gap: 14px; margin-top: 20px; }
+.loginForm .primary { width: 100%; }
+.formError { color: var(--blocked, #c44); font-size: 0.9rem; margin: 0; }
+.loginSso { margin-top: 18px; text-align: center; }
+.loginSsoRule { margin: 0 0 12px; }
+.loginSsoBtn { display: inline-block; }
+
 .bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
 .bar select, .bar input, .bar button, .bar textarea {
   background: var(--panel-2);

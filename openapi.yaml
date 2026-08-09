@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: Project Tracker API
-  version: "1.0.0"
+  version: "1.1.0"
   summary: Self-hosted, zero-dependency multi-project task tracker.
   description: |
     HTTP API for the project tracker. Served by `server.js` at `/api/v1`, and
@@ -28,10 +28,12 @@ info:
 
     ## Authentication
 
-    If the server is started with `API_TOKEN` set, every `/api/v1/**` request
-    requires `Authorization: Bearer <token>`. If it is unset the API is open.
-    `GET /healthz` is always open so a container probe needs no credential.
-    Check `authRequired` on `GET /api/v1/meta` to discover which mode is active.
+    Auth is required when `API_TOKEN` is set, when users exist in
+    `data/tracker.db`, or when `AUTH_REQUIRED=1`. The bearer may be a user
+    session (password or OIDC) or the legacy shared `API_TOKEN` (instance admin).
+    Project access uses membership roles `owner` / `editor` / `viewer`.
+    `GET /healthz`, `GET /meta`, and `/auth/*` login/setup/OIDC routes stay
+    public. Check `authRequired` / `multiUser` on `GET /api/v1/meta`.
 
     ## Errors
 
@@ -48,6 +50,8 @@ security:
 
 tags:
   - name: meta
+  - name: auth
+  - name: users
   - name: projects
   - name: tasks
   - name: risks
@@ -63,13 +67,309 @@ paths:
       summary: Server capabilities and enum values.
       description: |
         Lets a client discover the valid enum values and whether auth is on,
-        instead of hardcoding them.
+        instead of hardcoding them. Public even when auth is required.
+      security: []
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Meta" }
+
+  /auth/providers:
+    get:
+      tags: [auth]
+      operationId: getAuthProviders
+      summary: Login methods and setup availability.
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  authRequired: { type: boolean }
+                  multiUser: { type: boolean }
+                  setupAvailable: { type: boolean }
+                  providers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        startPath: { type: string }
+
+  /auth/setup:
+    post:
+      tags: [auth]
+      operationId: setupAdmin
+      summary: Create the first admin user (only when zero users exist).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                displayName: { type: string }
+      responses:
+        "201":
+          description: Admin created; session token returned.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionResponse" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Username/password login.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Session issued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Revoke the current session.
+      responses:
+        "204": { description: Logged out }
+
+  /auth/me:
+    get:
+      tags: [auth]
+      operationId: getMe
+      summary: Current user and project memberships.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  memberships:
+                    type: array
+                    items: { $ref: "#/components/schemas/Membership" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /auth/oidc/start:
+    get:
+      tags: [auth]
+      operationId: oidcStart
+      summary: Begin OIDC/OAuth login (GitHub, Authelia, Keycloak, …).
+      security: []
+      parameters:
+        - name: redirect
+          in: query
+          schema: { type: string }
+          description: Post-login path (must be relative).
+      responses:
+        "302": { description: Redirect to the identity provider }
+        "503": { description: OIDC not configured }
+
+  /auth/oidc/callback:
+    get:
+      tags: [auth]
+      operationId: oidcCallback
+      summary: OIDC callback; redirects to /login?token=…
+      security: []
+      parameters:
+        - name: code
+          in: query
+          schema: { type: string }
+        - name: state
+          in: query
+          schema: { type: string }
+      responses:
+        "302": { description: Redirect to the UI with a session token }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /users:
+    get:
+      tags: [users]
+      operationId: listUsers
+      summary: List users (instance admin).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users:
+                    type: array
+                    items: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [users]
+      operationId: createUser
+      summary: Create a user (instance admin).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                displayName: { type: string }
+                role: { type: string, enum: [admin, member] }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [users]
+      operationId: updateUser
+      summary: Update a user (instance admin).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username: { type: string }
+                password: { type: string }
+                displayName: { type: string }
+                role: { type: string, enum: [admin, member] }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [users]
+      operationId: deleteUser
+      summary: Delete a user (instance admin).
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /projects/{slug}/members:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+    get:
+      tags: [projects]
+      operationId: listMembers
+      summary: List project members.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  members:
+                    type: array
+                    items: { $ref: "#/components/schemas/ProjectMember" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [projects]
+      operationId: addMember
+      summary: Add or update a project member (owner).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                userId: { type: string }
+                username: { type: string }
+                role: { type: string, enum: [owner, editor, viewer] }
+      responses:
+        "201":
+          description: Member added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectMember" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /projects/{slug}/members/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/slug"
+      - name: userId
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [projects]
+      operationId: updateMember
+      summary: Change a member's role (owner).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [owner, editor, viewer] }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Membership" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [projects]
+      operationId: removeMember
+      summary: Remove a project member (owner).
+      responses:
+        "204": { description: Removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /overview:
     get:
@@ -1025,7 +1325,9 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: Required only when the server is started with `API_TOKEN` set.
+      description: |
+        User session token from `/auth/login` (or `/auth/setup` / OIDC), or the
+        legacy shared `API_TOKEN`. Required when auth is enabled.
 
   parameters:
     slug:
@@ -1080,6 +1382,11 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     Unauthorized:
       description: Missing or malformed bearer token.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Authenticated but not permitted.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1300,6 +1607,11 @@ components:
         version: { type: string }
         apiVersion: { type: string, const: v1 }
         authRequired: { type: boolean }
+        multiUser: { type: boolean }
+        setupAvailable: { type: boolean }
+        projectRoles:
+          type: array
+          items: { type: string, enum: [owner, editor, viewer] }
         taskStatuses: { type: array, items: { type: string } }
         taskPriorities: { type: array, items: { type: string } }
         riskImpacts: { type: array, items: { type: string } }
@@ -1308,6 +1620,42 @@ components:
           type: object
           properties:
             maxBodyBytes: { type: integer }
+
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        username: { type: string }
+        displayName: { type: string }
+        role: { type: string, enum: [admin, member] }
+        hasPassword: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    SessionResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token: { type: string }
+        expiresAt: { type: string, format: date-time }
+        user: { $ref: "#/components/schemas/User" }
+
+    Membership:
+      type: object
+      properties:
+        projectSlug: { type: string }
+        userId: { type: string }
+        role: { type: string, enum: [owner, editor, viewer] }
+        createdAt: { type: string, format: date-time }
+
+    ProjectMember:
+      allOf:
+        - { $ref: "#/components/schemas/Membership" }
+        - type: object
+          properties:
+            username: { type: string }
+            displayName: { type: string }
+            instanceRole: { type: string, enum: [admin, member] }
 
     Tag:
       type: object
