@@ -1,0 +1,29 @@
+# Optional. Uncomment / adjust for your ingress controller and TLS issuer.
+# The app speaks plain HTTP; terminate TLS at the ingress (or a mesh gateway).
+# When using OIDC, set OIDC_REDIRECT_URI to
+#   https://tracker.example.com/api/v1/auth/oidc/callback
+# and register that same URI with the IdP.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: project-tracker
+  namespace: project-tracker
+  annotations:
+    # nginx.ingress.kubernetes.io/proxy-body-size: "2m"
+    # cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  # ingressClassName: nginx
+  rules:
+    - host: tracker.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: project-tracker
+                port:
+                  name: http
+  # tls:
+  #   - hosts: [tracker.example.com]
+  #     secretName: project-tracker-tls

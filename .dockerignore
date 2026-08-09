@@ -3,3 +3,13 @@ exports
 node_modules
 *.log
 .git
+.github
+deploy
+brand-proto
+mcp
+test
+uitest
+tools
+docker-compose.yml
+.gitignore
+.dockerignore

@@ -1,0 +1,100 @@
+{
+  "family": "project-tracker",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "256",
+  "memory": "512",
+  "runtimePlatform": {
+    "cpuArchitecture": "X86_64",
+    "operatingSystemFamily": "LINUX"
+  },
+  "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/ecsTaskExecutionRole",
+  "taskRoleArn": "arn:aws:iam::ACCOUNT_ID:role/projectTrackerTaskRole",
+  "containerDefinitions": [
+    {
+      "name": "tracker",
+      "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/project-tracker:TAG",
+      "essential": true,
+      "portMappings": [
+        {
+          "containerPort": 4173,
+          "protocol": "tcp",
+          "name": "http"
+        }
+      ],
+      "environment": [
+        { "name": "PORT", "value": "4173" },
+        { "name": "HOST", "value": "0.0.0.0" },
+        { "name": "DATA_DIR", "value": "/app/data" },
+        { "name": "EXPORTS_DIR", "value": "/app/exports" },
+        { "name": "AUTH_REQUIRED", "value": "1" },
+        { "name": "OIDC_PROVIDER", "value": "keycloak" },
+        { "name": "OIDC_ISSUER", "value": "https://sso.example/realms/main" },
+        {
+          "name": "OIDC_REDIRECT_URI",
+          "value": "https://tracker.example.com/api/v1/auth/oidc/callback"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "API_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:project-tracker/api-token"
+        },
+        {
+          "name": "BOOTSTRAP_ADMIN_USER",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:project-tracker/bootstrap-admin-user"
+        },
+        {
+          "name": "BOOTSTRAP_ADMIN_PASSWORD",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:project-tracker/bootstrap-admin-password"
+        },
+        {
+          "name": "OIDC_CLIENT_ID",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:project-tracker/oidc-client-id"
+        },
+        {
+          "name": "OIDC_CLIENT_SECRET",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:project-tracker/oidc-client-secret"
+        }
+      ],
+      "mountPoints": [
+        {
+          "sourceVolume": "tracker-data",
+          "containerPath": "/app/data",
+          "readOnly": false
+        }
+      ],
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "node -e \"require('http').get('http://127.0.0.1:4173/healthz',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))\""
+        ],
+        "interval": 30,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 10
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/project-tracker",
+          "awslogs-region": "REGION",
+          "awslogs-stream-prefix": "tracker"
+        }
+      }
+    }
+  ],
+  "volumes": [
+    {
+      "name": "tracker-data",
+      "efsVolumeConfiguration": {
+        "fileSystemId": "fs-EXAMPLE",
+        "rootDirectory": "/",
+        "transitEncryption": "ENABLED",
+        "authorizationConfig": {
+          "iam": "ENABLED"
+        }
+      }
+    }
+  ]
+}

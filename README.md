@@ -237,8 +237,35 @@ works as a service admin for MCP.
 
 ## Deployment
 
-The recommended shape is a systemd service (or equivalent) on any small VM,
-container, or workspace with Node 22.5+:
+One artifact, several runtimes. The app is a long-lived Node 22.5+ process:
+JSON project docs and SQLite auth/ACL state (`tracker.db`) both live under
+`DATA_DIR`. That is the contract for every target below. Full notes, manifests,
+and serverless templates live in **[deploy/README.md](deploy/README.md)**.
+
+| Runtime | Entry point |
+|---|---|
+| Bare process / systemd | `node server.js` (unit below) |
+| Docker / Compose | [`Dockerfile`](Dockerfile) + [`docker-compose.yml`](docker-compose.yml) |
+| Kubernetes | [`deploy/k8s/`](deploy/k8s/) |
+| Container serverless (Cloud Run, ECS Fargate, …) | [`deploy/serverless/`](deploy/serverless/) |
+
+**Do not run more than one replica against the same data volume.** Project write
+locks are in-process, and SQLite expects a single writer. Native FaaS (Lambda
+et al.) needs a storage rewrite — use a container platform with a volume instead.
+
+```sh
+docker compose up -d --build          # local / single host
+# or build once and reuse everywhere:
+docker build -t project-tracker:local .
+```
+
+Mount `/app/data` (or set `DATA_DIR`) so state survives restarts. `exports/` is
+derived and does not need a volume. Probes should hit `GET /healthz` — open even
+when auth is on, and it reads no project data.
+
+### systemd
+
+Still fine on any small VM with Node 22.5+:
 
 ```ini
 # /etc/systemd/system/project-tracker.service
@@ -260,19 +287,9 @@ Group=tracker
 WantedBy=multi-user.target
 ```
 
-If you want TLS or a public hostname, front it with `nginx`, `caddy`, or
-`traefik` and terminate TLS there. The app itself is plain HTTP.
-
-### Container
-
-`node:22-alpine` is the bundled base — see [`Dockerfile`](Dockerfile). Note it
-copies `openapi.yaml` and `lib/` as well as the code — the server serves the
-spec at `GET /openapi.yaml`, so leaving it out makes that endpoint 404.
-
-Mount `/app/data` as a volume so state persists across restarts. `exports/` is
-regenerated and does not need to be mounted. The image's `HEALTHCHECK` uses
-`GET /healthz`, which is open even when auth is on and reads no project data —
-so a corrupt project file can't make the container look dead.
+If you want TLS or a public hostname, front it with `nginx`, `caddy`,
+`traefik`, or a Kubernetes Ingress and terminate TLS there. The app itself is
+plain HTTP. OIDC redirect URIs should use that public HTTPS origin.
 
 ## Environment variables
 

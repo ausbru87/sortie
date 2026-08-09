@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tracker-data
+  namespace: project-tracker
+spec:
+  accessModes:
+    # ReadWriteOnce matches the single-replica requirement. Do not use a
+    # multi-attach mode and scale the Deployment — locks are in-process and
+    # SQLite needs a single writer (WAL files live beside tracker.db).
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  # storageClassName: # set to your cluster default / preferred class
