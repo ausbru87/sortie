@@ -15,8 +15,22 @@ let VOCAB = { tags: [] };  // tag vocabulary available to the current project
 let PEOPLE = [];           // assignee roster
 let editingOwners = [];    // assignees selected in the open task dialog
 let SETTINGS = null;       // appearance settings, as returned by GET /settings
+let CURRENT_USER = null;   // session user from /auth/me when multi-user is on
+let AUTH_META = { authRequired: false, multiUser: false, setupAvailable: false };
+
+const AUTH_TOKEN_KEY = 'tracker.authToken';
 
 const $ = (sel) => document.querySelector(sel);
+
+function getAuthToken() {
+  try { return localStorage.getItem(AUTH_TOKEN_KEY) || ''; } catch { return ''; }
+}
+function setAuthToken(token) {
+  try {
+    if (token) localStorage.setItem(AUTH_TOKEN_KEY, token);
+    else localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch { /* private mode */ }
+}
 const el = (tag, attrs, ...kids) => {
   const n = document.createElement(tag);
   if (attrs) for (const k in attrs) {
@@ -85,6 +99,8 @@ function mdToHtml(md) {
 
 async function api(method, path, body) {
   const opts = { method, headers: {} };
+  const token = getAuthToken();
+  if (token) opts.headers.Authorization = 'Bearer ' + token;
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -93,6 +109,16 @@ async function api(method, path, body) {
   // 204 (DELETE) has no body, so tolerate an unparseable response.
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if ((res.status === 401 || res.status === 403) && AUTH_META.authRequired &&
+        location.pathname !== '/login' && location.pathname !== '/login/') {
+      setAuthToken('');
+      CURRENT_USER = null;
+      const dest = '/login?redirect=' + encodeURIComponent(location.pathname + location.search);
+      history.replaceState({}, '', dest);
+      // Soft-route when the router is already wired; otherwise hard navigate.
+      if (typeof route === 'function') route();
+      else location.assign(dest);
+    }
     // v1 error envelope: { error: { code, message, details? } }. Field-level
     // validation problems are appended so the user sees which input was wrong.
     const e = data.error || {};
@@ -1146,11 +1172,22 @@ async function init() {
   wireRouter();
   wireAdmin();
   wireAppearance();
-  await loadSettings();
-  await loadProjects();
-  renderProjectCards();
-  renderCloneOptions();
-  renderProjectSwitcher();
+  wireAuth();
+  await loadAuthMeta();
+  // Consume OIDC token before any authenticated fetch.
+  const bootQ = new URLSearchParams(location.search);
+  if ((location.pathname === '/login' || location.pathname === '/login/') && bootQ.get('token')) {
+    setAuthToken(bootQ.get('token'));
+  }
+  if (getAuthToken()) await ensureSession();
+  if (!(AUTH_META.authRequired && !CURRENT_USER &&
+        location.pathname !== '/login' && location.pathname !== '/login/')) {
+    await loadSettings();
+    await loadProjects();
+    renderProjectCards();
+    renderCloneOptions();
+    renderProjectSwitcher();
+  }
   await route();
 }
 
@@ -1178,14 +1215,138 @@ function navigate(path, replace) {
 }
 
 function showView(name) {
+  $('#loginView').classList.toggle('hidden', name !== 'login');
   $('#homeView').classList.toggle('hidden', name !== 'home');
   $('#projectView').classList.toggle('hidden', name !== 'project');
   $('#adminView').classList.toggle('hidden', name !== 'admin');
   // The switcher and per-project controls are meaningless off a project page.
   $('.projectSwitch').classList.toggle('hidden', name !== 'project');
+  const authed = Boolean(CURRENT_USER);
+  $('#authChip').classList.toggle('hidden', !authed);
+  $('#loginLink').classList.toggle('hidden', authed || !AUTH_META.authRequired);
+  if (authed) {
+    $('#authUserLabel').textContent = CURRENT_USER.displayName || CURRENT_USER.username;
+  }
+}
+
+async function ensureSession() {
+  const token = getAuthToken();
+  if (!token) {
+    CURRENT_USER = null;
+    return null;
+  }
+  try {
+    const me = await api('GET', 'auth/me');
+    CURRENT_USER = me.user;
+    return CURRENT_USER;
+  } catch (_) {
+    setAuthToken('');
+    CURRENT_USER = null;
+    return null;
+  }
+}
+
+async function loadAuthMeta() {
+  try {
+    const meta = await api('GET', 'meta');
+    AUTH_META = {
+      authRequired: Boolean(meta.authRequired),
+      multiUser: Boolean(meta.multiUser),
+      setupAvailable: Boolean(meta.setupAvailable),
+    };
+  } catch (_) {
+    AUTH_META = { authRequired: false, multiUser: false, setupAvailable: false };
+  }
+  try {
+    const providers = await api('GET', 'auth/providers');
+    AUTH_META.providers = providers.providers || [];
+    AUTH_META.setupAvailable = Boolean(providers.setupAvailable);
+    AUTH_META.authRequired = Boolean(providers.authRequired);
+    AUTH_META.multiUser = Boolean(providers.multiUser);
+  } catch (_) { /* providers optional when server is older */ }
+}
+
+function wireAuth() {
+  const form = $('#loginForm');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = $('#loginError');
+    errEl.classList.add('hidden');
+    const username = $('#loginUsername').value.trim();
+    const password = $('#loginPassword').value;
+    const setup = AUTH_META.setupAvailable;
+    try {
+      const path = setup ? 'auth/setup' : 'auth/login';
+      const body = await api('POST', path, { username, password });
+      setAuthToken(body.token);
+      CURRENT_USER = body.user;
+      AUTH_META.setupAvailable = false;
+      AUTH_META.authRequired = true;
+      AUTH_META.multiUser = true;
+      const q = new URLSearchParams(location.search);
+      const redirect = q.get('redirect') || '/';
+      navigate(redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/', true);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  });
+  $('#logoutBtn').addEventListener('click', async () => {
+    try { await api('POST', 'auth/logout'); } catch (_) { /* ignore */ }
+    setAuthToken('');
+    CURRENT_USER = null;
+    navigate('/login', true);
+  });
+}
+
+async function renderLogin() {
+  showView('login');
+  $('#title').textContent = 'SORTIE';
+  if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Sign in ';
+  document.title = 'SORTIE — sign in';
+
+  // OIDC callback lands here with ?token=...
+  const q = new URLSearchParams(location.search);
+  if (q.get('token')) {
+    setAuthToken(q.get('token'));
+    const redirect = q.get('redirect') || '/';
+    history.replaceState({}, '', '/login');
+    await ensureSession();
+    navigate(redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/', true);
+    return;
+  }
+
+  const setup = AUTH_META.setupAvailable;
+  $('#loginEyebrow').textContent = setup ? 'Create admin' : 'Sign in';
+  $('#loginTitle').textContent = setup ? 'Set up SORTIE' : 'Welcome back';
+  $('#loginSub').textContent = setup
+    ? 'This instance has no users yet. Create the first admin account.'
+    : 'Use your username and password, or continue with SSO.';
+  $('#loginSubmit').textContent = setup ? 'Create admin' : 'Sign in';
+
+  const sso = (AUTH_META.providers || []).find((p) => p.id !== 'password');
+  const ssoBox = $('#loginSso');
+  if (sso) {
+    ssoBox.classList.remove('hidden');
+    const redirect = q.get('redirect') || '/';
+    $('#oidcStartBtn').textContent = 'Continue with ' + (sso.name || 'SSO');
+    $('#oidcStartBtn').href = '/api/v1/auth/oidc/start?redirect=' + encodeURIComponent(redirect);
+  } else {
+    ssoBox.classList.add('hidden');
+  }
 }
 
 async function route() {
+  if (location.pathname === '/login' || location.pathname === '/login/') {
+    await renderLogin();
+    return;
+  }
+
+  if (AUTH_META.authRequired && !CURRENT_USER) {
+    navigate('/login?redirect=' + encodeURIComponent(location.pathname + location.search), true);
+    return;
+  }
+
   if (location.pathname === '/admin' || location.pathname === '/admin/') {
     showView('admin');
     $('#title').textContent = 'SORTIE';

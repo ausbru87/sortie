@@ -1,8 +1,10 @@
 'use strict';
 
 // Zero-dependency multi-project tracker server. Node built-ins only.
+// Requires Node >= 22.5 for node:sqlite (auth / ACL store).
 //
 // Data layout (see README):
+//   data/tracker.db            users, sessions, OIDC links, project memberships
 //   data/registry.json         list of projects
 //   data/projects/<slug>.json  per-project document (the unit of atomicity)
 //   exports/<slug>/*           derived Markdown/CSV, rewritten on every save
@@ -23,6 +25,11 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+
+const { openDb, closeDb } = require('./lib/db');
+const auth = require('./lib/auth');
+const access = require('./lib/access');
+const { createAuthLayer } = require('./lib/auth-routes');
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -49,10 +56,15 @@ const HOST = process.env.HOST || '0.0.0.0';
 // Unset => open, exactly as the app behaved before auth existed. Set => every
 // /api/** request needs `Authorization: Bearer <token>`. /healthz stays open so
 // a container probe never needs the credential.
+// Multi-user mode (SQLite users / AUTH_REQUIRED=1) also requires a bearer
+// session or the legacy API_TOKEN; see lib/auth-routes.js.
 const API_TOKEN = process.env.API_TOKEN || '';
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '';
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES || 1024 * 1024);
 const LOG_REQUESTS = process.env.LOG_REQUESTS !== '0';
+
+// Auth / ACL database. Opened immediately so route handlers can use it.
+openDb(DATA_DIR);
 
 const API_BASE = '/api/v1';
 const VERSION = require('./package.json').version;
@@ -1287,23 +1299,32 @@ function readBody(req) {
   });
 }
 
-// Constant-time bearer check, so a wrong token can't be recovered by timing the
-// comparison. Length is compared first because timingSafeEqual throws on a
-// length mismatch.
-function checkAuth(req) {
-  if (!API_TOKEN) return;
-  const header = req.headers['authorization'] || '';
-  const m = /^Bearer\s+(.+)$/i.exec(header);
-  if (!m) {
-    const err = new ApiError(401, 'unauthorized', 'missing Authorization: Bearer <token>');
-    err.headers = { 'WWW-Authenticate': 'Bearer realm="project-tracker"' };
-    throw err;
+// Multi-user auth + legacy shared API_TOKEN. See lib/auth-routes.js.
+const authLayer = createAuthLayer({
+  ApiError,
+  readBody,
+  sendJson,
+  getProjectSlugs: () => loadRegistry().map((p) => p.slug),
+});
+
+function checkAuth(req, pathname) {
+  const rel = (pathname || '').slice(API_BASE.length) || '/';
+  const pathOnly = rel.split('?')[0];
+  if (authLayer.isPublicAuthPath(pathOnly)) {
+    // Login/setup/meta must work without a credential. Still attach a user
+    // when a valid bearer is present so /meta can reflect the caller later.
+    try {
+      authLayer.resolveAuth(req, { apiToken: API_TOKEN });
+    } catch (_) {
+      req.user = null;
+    }
+    return;
   }
-  const given = Buffer.from(m[1]);
-  const want = Buffer.from(API_TOKEN);
-  if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) {
-    throw new ApiError(403, 'forbidden', 'invalid API token');
-  }
+  authLayer.resolveAuth(req, { apiToken: API_TOKEN });
+}
+
+function requireProjectAccess(req, slug, minRole) {
+  authLayer.requireProjectAccess(req, slug, minRole);
 }
 
 function corsHeaders() {
@@ -1376,9 +1397,12 @@ function serveStatic(req, res) {
 async function listProjects(req, res) {
   const registry = loadRegistry();
   const archived = getQuery(req).get('archived');
-  const out = registry
-    .filter((p) => archived == null || archived === '' || String(Boolean(p.archived)) === archived)
-    .map((p) => Object.assign({}, p, projectStats(p.slug)));
+  let visible = registry
+    .filter((p) => archived == null || archived === '' || String(Boolean(p.archived)) === archived);
+  if (authLayer.enforceMembership()) {
+    visible = access.filterProjectsForUser(req.user, visible);
+  }
+  const out = visible.map((p) => Object.assign({}, p, projectStats(p.slug)));
   sendJson(res, 200, { projects: out });
 }
 
@@ -1447,6 +1471,11 @@ async function createProject(req, res) {
     return created;
   });
 
+  // Creator becomes project owner when multi-user ACLs are in play.
+  if (req.user && !req.user.isServiceToken) {
+    access.setMember(entry.slug, req.user.id, 'owner');
+  }
+
   sendJson(res, 201, Object.assign({}, entry, projectStats(entry.slug)), {
     Location: API_BASE + '/projects/' + entry.slug,
   });
@@ -1454,12 +1483,14 @@ async function createProject(req, res) {
 
 // GET /api/v1/projects/:slug
 async function getProject(req, res, { slug }) {
+  requireProjectAccess(req, slug, 'viewer');
   const entry = requireProject(slug);
   sendJson(res, 200, Object.assign({}, entry, projectStats(slug)));
 }
 
 // PATCH /api/v1/projects/:slug
 async function updateProject(req, res, { slug }) {
+  requireProjectAccess(req, slug, 'owner');
   requireProject(slug);
   const body = await readBody(req);
   const errs = new FieldErrors();
@@ -1498,6 +1529,7 @@ async function updateProject(req, res, { slug }) {
 
 // DELETE /api/v1/projects/:slug
 async function deleteProject(req, res, { slug }) {
+  requireProjectAccess(req, slug, 'owner');
   requireProject(slug);
   await withRegistry(async () => {
     const registry = loadRegistry();
@@ -1512,6 +1544,7 @@ async function deleteProject(req, res, { slug }) {
       try { fs.rmSync(path.join(EXPORTS_DIR, slug), { recursive: true, force: true }); } catch (e) { /* ignore */ }
     });
   });
+  access.deleteProjectMembers(slug);
   res.writeHead(204);
   res.end();
 }
@@ -2214,7 +2247,10 @@ async function getOverview(req, res) {
 
   const today = todayISO();
   const horizon = addDaysISO(today, horizonDays);
-  const registry = loadRegistry();
+  let registry = loadRegistry();
+  if (authLayer.enforceMembership()) {
+    registry = access.filterProjectsForUser(req.user, registry);
+  }
 
   const projects = [];
   const overdue = [];
@@ -2420,12 +2456,15 @@ async function getMeta(req, res) {
     name: 'project-tracker',
     version: VERSION,
     apiVersion: 'v1',
-    authRequired: Boolean(API_TOKEN),
+    authRequired: authLayer.authRequired(API_TOKEN),
+    multiUser: authLayer.multiUserEnabled(),
+    setupAvailable: auth.countUsers() === 0,
     taskStatuses: STATUSES,
     taskPriorities: PRIORITIES,
     riskImpacts: RISK_IMPACTS,
     riskStatuses: RISK_STATUSES,
     groupStatuses: GROUP_STATUSES,
+    projectRoles: access.PROJECT_ROLES,
     classificationLevels: CLASSIFICATION_LEVELS.map((l) => l.id),
     people: loadPeople().map((p) => p.name),
     limits: { maxBodyBytes: MAX_BODY_BYTES, maxTagsPerTask: MAX_TAGS_PER_TASK },
@@ -2440,6 +2479,16 @@ const COLLECTION_NAMES = Object.keys(COLLECTIONS).join('|');
 
 const ROUTES = [
   { re: /^\/meta$/,                                  GET: getMeta },
+  { re: /^\/auth\/providers$/,                       GET: authLayer.handlers.getProviders },
+  { re: /^\/auth\/setup$/,                           POST: authLayer.handlers.setup },
+  { re: /^\/auth\/login$/,                           POST: authLayer.handlers.login },
+  { re: /^\/auth\/logout$/,                          POST: authLayer.handlers.logout },
+  { re: /^\/auth\/me$/,                              GET: authLayer.handlers.me },
+  { re: /^\/auth\/oidc\/start$/,                     GET: authLayer.handlers.oidcStart },
+  { re: /^\/auth\/oidc\/callback$/,                  GET: authLayer.handlers.oidcCallback },
+  { re: /^\/users$/,                                 GET: authLayer.handlers.listUsers, POST: authLayer.handlers.createUserHandler },
+  { re: /^\/users\/([^/]+)$/,                        params: ['id'],
+    PATCH: authLayer.handlers.updateUserHandler, DELETE: authLayer.handlers.deleteUserHandler },
   { re: /^\/overview$/,                              GET: getOverview },
   { re: /^\/settings$/,                              GET: getSettings, PATCH: updateSettings },
   { re: /^\/people$/,                                GET: listPeople, POST: createPerson },
@@ -2449,6 +2498,10 @@ const ROUTES = [
   { re: /^\/projects$/,                              GET: listProjects, POST: createProject },
   { re: /^\/projects\/([^/]+)$/,                     params: ['slug'],
     GET: getProject, PATCH: updateProject, DELETE: deleteProject },
+  { re: /^\/projects\/([^/]+)\/members$/,            params: ['slug'],
+    GET: authLayer.handlers.listMembers, POST: authLayer.handlers.addMember },
+  { re: /^\/projects\/([^/]+)\/members\/([^/]+)$/,   params: ['slug', 'userId'],
+    PATCH: authLayer.handlers.updateMember, DELETE: authLayer.handlers.removeMemberHandler },
   { re: /^\/projects\/([^/]+)\/state$/,              params: ['slug'], GET: getState },
   { re: /^\/projects\/([^/]+)\/tags$/,               params: ['slug'], GET: listTags, POST: createProjectTag },
   { re: /^\/projects\/([^/]+)\/tags\/([^/]+)$/,       params: ['slug', 'name'], PATCH: updateProjectTag, DELETE: deleteProjectTag },
@@ -2479,6 +2532,27 @@ async function handleApi(req, res, pathname) {
       const allowed = ['GET', 'POST', 'PATCH', 'DELETE'].filter((mm) => route[mm]);
       throw methodNotAllowed(allowed);
     }
+
+    // Project ACL for collection routes (member routes enforce their own).
+    if (params.slug && authLayer.enforceMembership() && !/\/members/.test(rel)) {
+      let minRole = 'viewer';
+      if (req.method !== 'GET') {
+        const isProjectMeta = !params.collection && !params.id && !params.name &&
+          (req.method === 'PATCH' || req.method === 'DELETE');
+        minRole = isProjectMeta ? 'owner' : 'editor';
+      }
+      requireProjectAccess(req, params.slug, minRole);
+    }
+    // Instance-wide vocabulary / appearance: admins only once multi-user is on.
+    if (authLayer.enforceMembership() && req.method !== 'GET' &&
+        /^\/(tags|people|settings)(\/|$)/.test(rel)) {
+      authLayer.requireAdmin(req);
+    }
+    // Creating a project requires a signed-in user in multi-user mode.
+    if (authLayer.enforceMembership() && rel === '/projects' && req.method === 'POST') {
+      authLayer.requireUser(req);
+    }
+
     return handler(req, res, params);
   }
   throw notFound('no such endpoint: ' + req.method + ' ' + pathname);
@@ -2526,18 +2600,19 @@ const server = http.createServer((req, res) => {
 
   if (pathname === API_BASE || pathname.startsWith(API_BASE + '/')) {
     Promise.resolve()
-      .then(() => checkAuth(req))
+      .then(() => checkAuth(req, pathname))
       .then(() => handleApi(req, res, pathname))
       .catch((err) => sendError(res, err));
     return;
   }
 
   // Client-routed views. The UI is one document: "/" is the dashboard,
-  // "/admin" is vocabulary administration and "/p/<slug>" is a project. Only
-  // these shapes fall back to index.html --
+  // "/admin" is vocabulary administration, "/login" is auth, and "/p/<slug>"
+  // is a project. Only these shapes fall back to index.html --
   // a blanket SPA catch-all would turn every typo and every missing asset into
   // a 200 page, which hides real 404s.
   if (pathname === '/' || pathname === '/admin' || pathname === '/admin/' ||
+      pathname === '/login' || pathname === '/login/' ||
       /^\/p\/[a-z0-9-]+\/?$/.test(pathname)) {
     req.url = '/index.html';
     return serveStatic(req, res);
@@ -2558,6 +2633,11 @@ if (require.main === module) {
   seedTagRegistriesIfNeeded();
   seedPeopleIfNeeded();
   try {
+    authLayer.bootstrapFromEnv(process.env);
+  } catch (e) {
+    console.error('[auth] bootstrap failed: ' + e.message);
+  }
+  try {
     loadRegistry().forEach((p) => {
       try {
         writeExportsFor(p.slug, loadProject(p.slug));
@@ -2569,10 +2649,14 @@ if (require.main === module) {
     console.error('[export] initial pass failed: ' + e.message);
   }
   server.listen(PORT, HOST, () => {
+    const mode = authLayer.authRequired(API_TOKEN)
+      ? (authLayer.multiUserEnabled() ? 'multi-user' : 'bearer token')
+      : 'open';
     console.log('Project tracker ' + VERSION + ' listening on http://' + HOST + ':' + PORT);
-    console.log('API base: ' + API_BASE + '   auth: ' + (API_TOKEN ? 'bearer token required' : 'open'));
+    console.log('API base: ' + API_BASE + '   auth: ' + mode);
     console.log('Projects directory: ' + PROJECTS_DIR);
+    console.log('Auth database: ' + path.join(DATA_DIR, 'tracker.db'));
   });
 }
 
-module.exports = { server, migrateLegacyIfNeeded };
+module.exports = { server, migrateLegacyIfNeeded, closeDb, authLayer };

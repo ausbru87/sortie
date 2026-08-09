@@ -110,6 +110,11 @@
           <button type="button" class="ghost" id="manageProjectsBtn">Projects</button>
         </div>
         <a class="ghost adminLink" href="/admin" id="adminLink" data-route="1" title="Manage tags and assignees">Admin</a>
+        <div class="authChip hidden" id="authChip">
+          <span id="authUserLabel"></span>
+          <button type="button" class="ghost" id="logoutBtn" title="Sign out">Sign out</button>
+        </div>
+        <a class="ghost hidden" href="/login" id="loginLink" data-route="1">Sign in</a>
         <div class="themeToggle" id="themeToggle">
           <button type="button" data-theme-choice="dark" title="Dark mode">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>
@@ -125,6 +130,31 @@
   </header>
 
   <main>
+    <!-- Auth. Shown at /login when the instance requires a session. -->
+    <div id="loginView" class="hidden">
+      <div class="loginPanel">
+        <p class="eyebrow" id="loginEyebrow">Sign in</p>
+        <h2 class="homeTitle" id="loginTitle">SORTIE</h2>
+        <p class="homeSub muted" id="loginSub">Use your username and password, or continue with SSO.</p>
+        <form id="loginForm" class="loginForm">
+          <div class="field">
+            <label for="loginUsername">Username</label>
+            <input id="loginUsername" name="username" autocomplete="username" required />
+          </div>
+          <div class="field">
+            <label for="loginPassword">Password</label>
+            <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
+          </div>
+          <p class="formError hidden" id="loginError" role="alert"></p>
+          <button type="submit" class="primary" id="loginSubmit">Sign in</button>
+        </form>
+        <div class="loginSso hidden" id="loginSso">
+          <p class="muted loginSsoRule">or</p>
+          <a class="ghost loginSsoBtn" id="oidcStartBtn" href="/api/v1/auth/oidc/start">Continue with SSO</a>
+        </div>
+      </div>
+    </div>
+
     <!-- Dashboard. Rendered from GET /api/v1/overview by renderHome(). -->
     <div id="homeView" class="hidden">
       <div class="homeHead">

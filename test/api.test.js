@@ -1669,9 +1669,17 @@ describe('overview (dashboard rollup)', () => {
   });
 
   test('lists are capped but report the true total', async () => {
+    const full = await s.api('GET', '/overview?horizonDays=7&limit=50');
+    const dashOverdue = full.body.attention.overdue.items.filter((i) => i.slug === 'dash').length;
+    assert.equal(dashOverdue, 2, 'dash fixture contributes two overdue tasks');
+
     const { body } = await s.api('GET', '/overview?horizonDays=7&limit=1');
     assert.equal(body.attention.overdue.items.length, 1);
-    assert.equal(body.attention.overdue.total, 2, 'total is the real count, not the page size');
+    // Seed (or other) projects may also contribute overdue rows depending on
+    // the calendar; the contract under test is cap vs total, not a fixed count.
+    assert.ok(body.attention.overdue.total >= dashOverdue,
+      'total is the real count, not the page size');
+    assert.ok(body.attention.overdue.total > body.attention.overdue.items.length);
   });
 
   test('totals agree with the per-project numbers', async () => {
