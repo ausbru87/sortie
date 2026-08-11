@@ -1,7 +1,7 @@
 {
-  "name": "SORTIE",
-  "short_name": "SORTIE",
-  "description": "SORTIE — self-hosted multi-project task tracker. One sortie, one mission, one task.",
+  "name": "Sorties",
+  "short_name": "Sorties",
+  "description": "Sorties — organize solo and crew objectives across every sortie.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
@@ -34,7 +34,7 @@
       "name": "Overview",
       "short_name": "Overview",
       "url": "/",
-      "description": "Everything that needs attention across all projects."
+      "description": "Everything that needs attention across all sorties."
     }
   ]
 }

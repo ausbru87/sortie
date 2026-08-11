@@ -106,6 +106,14 @@ async function api(method, path, body) {
     opts.body = JSON.stringify(body);
   }
   const res = await fetch('/api/v1/' + path, opts);
+  if (res.status === 401) {
+    // A session can expire while the single-page app is still open. API
+    // requests cannot redirect themselves through OIDC, so restart the login
+    // flow here and return the user to the exact view they were using.
+    const returnTo = window.location.pathname + window.location.search + window.location.hash;
+    window.location.assign('/auth/login?return_to=' + encodeURIComponent(returnTo));
+    return new Promise(() => {});
+  }
   // 204 (DELETE) has no body, so tolerate an unparseable response.
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -159,7 +167,7 @@ function subtaskProgress(task) {
   const subs = task.subtasks || [];
   if (!subs.length) return null;
   const done = subs.filter((s) => s.done).length;
-  return el('span', { class: 'subBadge' }, done + '/' + subs.length + ' subtasks');
+  return el('span', { class: 'subBadge' }, done + '/' + subs.length + ' checks');
 }
 
 function allTags() {
@@ -170,9 +178,9 @@ function allTags() {
 
 function render() {
   const proj = PROJECTS.find((p) => p.slug === CURRENT_SLUG);
-  $('#title').textContent = (proj && proj.name) || (STATE.meta && STATE.meta.title) || 'Project';
+  $('#title').textContent = (proj && proj.name) || (STATE.meta && STATE.meta.title) || 'Sortie';
   if (STATE.meta && STATE.meta.subtitle) $('#subtitle').firstChild.textContent = STATE.meta.subtitle + ' ';
-  else if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Project management tracker ';
+  else if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Sortie operations tracker ';
 
   renderCards();
   renderFilters();
@@ -200,11 +208,11 @@ function renderCards() {
   };
   const bar = el('div', { class: 'progress' }, el('span', { style: 'width:' + pct + '%' }, ''));
   cards.append(
-    mk('Tasks', t.length),
+    mk('Objectives', t.length),
     mk('Done', done + ' (' + pct + '%)', bar),
     mk('In progress', prog),
     mk('Blocked', blocked),
-    mk('Open risks', openRisks),
+    mk('Open hazards', openRisks),
     mk('Workstreams', STATE.workstreams.length)
   );
 }
@@ -212,9 +220,9 @@ function renderCards() {
 function renderFilters() {
   const fw = $('#filterWs'), fm = $('#filterMilestone'), ft = $('#filterTag');
   const curW = fw.value, curM = fm.value, curT = ft.value;
-  fw.innerHTML = '<option value="">All workstreams</option>';
+  fw.innerHTML = '<option value="">All tracks</option>';
   STATE.workstreams.forEach((w) => fw.append(el('option', { value: w.id, title: w.id + ' · ' + w.name }, w.id + ' · ' + w.name)));
-  fm.innerHTML = '<option value="">All milestones</option>';
+  fm.innerHTML = '<option value="">All waypoints</option>';
   STATE.milestones.forEach((m) => fm.append(el('option', { value: m.id, title: m.id + ' · ' + m.name }, m.id + ' · ' + m.name)));
   ft.innerHTML = '<option value="">All tags</option>';
   allTags().forEach((t) => ft.append(el('option', { value: t }, t)));
@@ -288,7 +296,7 @@ function renderProjectCards() {
   const wrap = $('#projectCards');
   wrap.innerHTML = '';
   if (!PROJECTS.length) {
-    wrap.append(el('div', { class: 'muted' }, 'No projects yet — create one below.'));
+    wrap.append(el('div', { class: 'muted' }, 'No sorties yet — create one below.'));
     return;
   }
   PROJECTS.forEach((p) => {
@@ -308,7 +316,7 @@ function renderProjectCards() {
     delBtn.onclick = () => deleteProject(p);
 
     const stats = el('div', { class: 'muted projectStats' },
-      p.total + ' tasks · ' + p.done + ' done · ' + p.openRisks + ' open risks' +
+      p.total + ' objectives · ' + p.done + ' done · ' + p.openRisks + ' open hazards' +
       (p.updatedAt ? ' · updated ' + new Date(p.updatedAt).toLocaleDateString() : ''));
 
     const top = el('div', { class: 'projectCardTop' }, colorInput, nameInput);
@@ -334,7 +342,7 @@ async function updateProjectField(slug, patch) {
 }
 
 async function deleteProject(p) {
-  if (!confirm('Permanently delete project "' + p.name + '" and all its data? This cannot be undone.')) return;
+  if (!confirm('Permanently delete sortie "' + p.name + '" and all its data? This cannot be undone.')) return;
   try {
     await api('DELETE', 'projects/' + p.slug);
     await loadProjects();
@@ -388,10 +396,10 @@ function stopClick(e) { e.stopPropagation(); }
 function buildStatusPatch(newStatus, task) {
   if (newStatus !== 'cancelled') return { status: newStatus };
   const prior = (task && task.cancelledReason) || '';
-  const reason = window.prompt('Why is "' + (task && task.title ? task.title : 'this task') + '" being cancelled?', prior);
+  const reason = window.prompt('Why is "' + (task && task.title ? task.title : 'this objective') + '" being cancelled?', prior);
   if (reason == null) return null; // user hit Cancel on the prompt
   const trimmed = reason.trim();
-  if (!trimmed) { alert('A reason is required to cancel a task.'); return null; }
+  if (!trimmed) { alert('A reason is required to cancel an objective.'); return null; }
   return { status: 'cancelled', cancelledReason: trimmed };
 }
 
@@ -401,8 +409,8 @@ function renderTasks() {
   const hideDone = $('#hideDone') && $('#hideDone').checked;
   const rows = filteredTasks().filter((t) => !hideDone || t.status !== 'done');
   if (!rows.length) {
-    const why = hideDone ? 'No tasks match the current filters (done tasks are hidden).'
-                         : 'No tasks match the current filters.';
+    const why = hideDone ? 'No objectives match the current filters (done objectives are hidden).'
+                         : 'No objectives match the current filters.';
     tb.append(el('tr', {}, el('td', { colspan: '9', class: 'muted' }, why)));
     return;
   }
@@ -420,7 +428,7 @@ function renderTasks() {
     const del = el('button', { class: 'linkish rowDanger' }, 'Delete');
     del.onclick = async (e) => {
       stopClick(e);
-      if (confirm('Delete task ' + t.id + '?')) { await papi('DELETE', 'tasks/' + t.id); refresh(); }
+      if (confirm('Delete objective ' + t.id + '?')) { await papi('DELETE', 'tasks/' + t.id); refresh(); }
     };
     actions.append(edit, del);
 
@@ -460,7 +468,7 @@ function renderBoard() {
   if (!filteredTasks().length) {
     const bv = $('#boardView');
     bv.innerHTML = '';
-    bv.append(el('div', { class: 'boardEmpty muted' }, 'No tasks match the current filters.'));
+    bv.append(el('div', { class: 'boardEmpty muted' }, 'No objectives match the current filters.'));
     return;
   }
   const board = $('#boardView');
@@ -596,7 +604,7 @@ function renderRisks() {
     statusSel.onclick = stopClick;
     del.onclick = async (e) => {
       stopClick(e);
-      if (confirm('Delete risk ' + r.id + '?')) { await papi('DELETE', 'risks/' + r.id); refresh(); }
+      if (confirm('Delete hazard ' + r.id + '?')) { await papi('DELETE', 'risks/' + r.id); refresh(); }
     };
     actions.append(del);
     const row = el('tr', { class: 'clickableRow', tabindex: '0', title: 'Open ' + r.id },
@@ -645,7 +653,7 @@ function renderSubtaskList() {
   const done = editingSubtasks.filter((s) => s.done).length;
   $('#subtaskCount').textContent = editingSubtasks.length ? '(' + done + '/' + editingSubtasks.length + ' done)' : '';
   if (!editingSubtasks.length) {
-    wrap.append(el('div', { class: 'muted subtaskEmpty' }, 'No subtasks yet.'));
+    wrap.append(el('div', { class: 'muted subtaskEmpty' }, 'No checks yet.'));
     return;
   }
   editingSubtasks.forEach((s, idx) => {
@@ -736,7 +744,7 @@ function openTaskDialog(task) {
   editingTaskId = task ? task.id : null;
   editingSubtasks = task && Array.isArray(task.subtasks) ? task.subtasks.map((s) => Object.assign({}, s)) : [];
   expandedSubtasks.clear();
-  $('#taskDlgTitle').textContent = task ? 'Task ' + task.id : 'Add task';
+  $('#taskDlgTitle').textContent = task ? 'Objective ' + task.id : 'Add objective';
   f.reset();
   if (task) {
     f.title.value = task.title || '';
@@ -779,7 +787,7 @@ function openRiskDialog(risk) {
   const dlg = $('#riskDlg');
   const f = $('#riskForm');
   editingRiskId = risk ? risk.id : null;
-  $('#riskDlgTitle').textContent = risk ? 'Risk ' + risk.id : 'Add risk';
+  $('#riskDlgTitle').textContent = risk ? 'Hazard ' + risk.id : 'Add hazard';
   f.reset();
   // Populate when editing. This was missing: the dialog reset the form and then
   // showed it blank, so the edit path could only ever have blanked the record.
@@ -815,8 +823,8 @@ function openWorkstreamDialog(w) {
   if (wsDone) stats.append(el('span', { class: 'dlgStat tone-ok' }, 'complete'));
   $('#wsGoTasks').disabled = mine.length === 0;
   $('#wsGoTasks').textContent = mine.length
-    ? 'Go to workstream tasks'
-    : 'No tasks in this workstream';
+    ? 'Go to track objectives'
+    : 'No objectives in this track';
   dlg.showModal();
 }
 
@@ -824,7 +832,7 @@ function openWorkstreamDialog(w) {
 // Creating a task used to require the workstream or milestone to already
 // exist, with no way to make one without abandoning the dialog.
 async function createGroupInline(kind) {
-  const label = kind === 'workstreams' ? 'workstream' : 'milestone';
+  const label = kind === 'workstreams' ? 'track' : 'waypoint';
   const name = prompt('New ' + label + ' name:');
   if (name === null) return;
   if (!name.trim()) return;
@@ -850,7 +858,7 @@ async function completeGroup(kind, id, label) {
   if (open.length) {
     const answer = confirm(
       'Mark ' + label + ' "' + id + '" complete?\n\n' +
-      open.length + ' task' + (open.length === 1 ? ' is' : 's are') + ' still open.\n\n' +
+      open.length + ' objective' + (open.length === 1 ? ' is' : 's are') + ' still open.\n\n' +
       'OK  — also mark ' + (open.length === 1 ? 'it' : 'them') + ' done\n' +
       'Cancel — complete the ' + label + ' and leave ' + (open.length === 1 ? 'it' : 'them') + ' open');
     closeTasks = answer;
@@ -862,7 +870,7 @@ async function completeGroup(kind, id, label) {
     $(kind === 'workstreams' ? '#wsDlg' : '#msDlg').close();
     await refresh();
     alert('Marked complete.' +
-      (r.closed.length ? '\n\nClosed ' + r.closed.length + ' task(s): ' + r.closed.join(', ') : '') +
+      (r.closed.length ? '\n\nClosed ' + r.closed.length + ' objective(s): ' + r.closed.join(', ') : '') +
       (r.stillOpen.length ? '\n\nStill open: ' + r.stillOpen.join(', ') : ''));
   } catch (err) { alert(err.message); }
 }
@@ -886,7 +894,7 @@ async function toggleGroupComplete(kind, id, label, btnSel, dlgSel) {
 function groupStatChips(tasks) {
   const n = (st) => tasks.filter((t) => t.status === st).length;
   const open = tasks.filter((t) => t.status !== 'done' && t.status !== 'cancelled').length;
-  const chips = [el('span', { class: 'dlgStat' }, tasks.length + ' task' + (tasks.length === 1 ? '' : 's')),
+  const chips = [el('span', { class: 'dlgStat' }, tasks.length + ' objective' + (tasks.length === 1 ? '' : 's')),
                  el('span', { class: 'dlgStat' }, n('done') + ' done')];
   if (n('cancelled')) chips.push(el('span', { class: 'dlgStat' }, n('cancelled') + ' cancelled'));
   if (n('blocked')) chips.push(el('span', { class: 'dlgStat tone-blocked' }, n('blocked') + ' blocked'));
@@ -914,7 +922,7 @@ function openMilestoneDialog(m) {
   $('#msComplete').textContent = msDone ? 'Reopen' : 'Mark complete';
   if (msDone) stats.append(el('span', { class: 'dlgStat tone-ok' }, 'complete'));
   $('#msGoTasks').disabled = mine.length === 0;
-  $('#msGoTasks').textContent = mine.length ? 'Go to milestone tasks' : 'No tasks in this milestone';
+  $('#msGoTasks').textContent = mine.length ? 'Go to waypoint objectives' : 'No objectives in this waypoint';
   dlg.showModal();
 }
 
@@ -1072,7 +1080,7 @@ function wire() {
   });
   $('#msDelete').addEventListener('click', async () => {
     const id = editingMsId;
-    if (!confirm('Delete milestone ' + id + '?')) return;
+    if (!confirm('Delete waypoint ' + id + '?')) return;
     try {
       await papi('DELETE', 'milestones/' + id);
       $('#msDlg').close();
@@ -1088,7 +1096,7 @@ function wire() {
 
   $('#wsDelete').addEventListener('click', async () => {
     const id = editingWsId;
-    if (!confirm('Delete workstream ' + id + '?')) return;
+    if (!confirm('Delete track ' + id + '?')) return;
     try {
       await papi('DELETE', 'workstreams/' + id);
       $('#wsDlg').close();
@@ -1349,9 +1357,9 @@ async function route() {
 
   if (location.pathname === '/admin' || location.pathname === '/admin/') {
     showView('admin');
-    $('#title').textContent = 'SORTIE';
+    $('#title').textContent = 'Sorties';
     if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Administration ';
-    document.title = 'SORTIE — admin';
+    document.title = 'Sorties — admin';
     await renderAdmin();
     return;
   }
@@ -1359,9 +1367,9 @@ async function route() {
 
   if (!slug) {
     showView('home');
-    $('#title').textContent = 'SORTIE';
-    if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Every project, and what needs attention ';
-    document.title = 'SORTIE';
+    $('#title').textContent = 'Sorties';
+    if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Every sortie, and what needs attention ';
+    document.title = 'Sorties';
     await renderHome();
     return;
   }
@@ -1369,7 +1377,7 @@ async function route() {
   if (!PROJECTS.some((p) => p.slug === slug)) {
     history.replaceState({}, '', '/');
     showView('home');
-    await renderHome('No project called "' + slug + '".');
+    await renderHome('No sortie called "' + slug + '".');
     return;
   }
 
@@ -1394,11 +1402,11 @@ function openFromQuery() {
   if (taskId) {
     const t = STATE.tasks.find((x) => x.id === taskId);
     if (t) return openTaskDialog(t);
-    return alert('Task ' + taskId + ' is no longer in this project.');
+    return alert('Objective ' + taskId + ' is no longer in this sortie.');
   }
   const r = STATE.risks.find((x) => x.id === riskId);
   if (r) return openRiskDialog(r);
-  alert('Risk ' + riskId + ' is no longer in this project.');
+  alert('Hazard ' + riskId + ' is no longer in this sortie.');
 }
 
 function wireRouter() {
@@ -1542,7 +1550,7 @@ function renderRunway(ov) {
   wrap.append(el('div', { class: 'runway' },
     el('div', { class: 'runwayHead' },
       el('span', { class: 'eyebrow' }, 'Next ' + RUNWAY_DAYS + ' days'),
-      el('span', { class: 'runwayLegend' }, 'one mark per dated open task')),
+      el('span', { class: 'runwayLegend' }, 'one mark per dated open objective')),
     grid));
 }
 
@@ -1559,7 +1567,7 @@ function projectTile(p) {
   const flags = el('div', { class: 'tileFlags' });
   if (p.overdue) flags.append(el('span', { class: 'flag tone-late' }, p.overdue + ' late'));
   if (p.blocked) flags.append(el('span', { class: 'flag tone-blocked' }, p.blocked + ' blocked'));
-  if (p.openRisks) flags.append(el('span', { class: 'flag' }, plural(p.openRisks, 'risk')));
+  if (p.openRisks) flags.append(el('span', { class: 'flag' }, plural(p.openRisks, 'hazard')));
   if (!flags.childNodes.length) flags.append(el('span', { class: 'flag tone-ok' }, 'on track'));
 
   return el('a', { class: 'projectTile' + (p.archived ? ' isArchived' : ''), href: '/p/' + p.slug, 'data-route': '1' },
@@ -1583,28 +1591,28 @@ async function renderHome(notice) {
   const head = $('#homeHeadline');
   const sub = $('#homeSubline');
   if (!t.projects) {
-    head.textContent = 'No projects yet';
+    head.textContent = 'No sorties yet';
     sub.textContent = 'Create one to start tracking work.';
   } else if (t.overdue) {
-    head.textContent = plural(t.overdue, 'task') + ' overdue';
-    sub.textContent = plural(t.open, 'task') + ' open across ' + plural(t.projects, 'project') + '.';
+    head.textContent = plural(t.overdue, 'objective') + ' overdue';
+    sub.textContent = plural(t.open, 'objective') + ' open across ' + plural(t.projects, 'sortie') + '.';
   } else if (t.blocked) {
-    head.textContent = 'Nothing overdue, ' + plural(t.blocked, 'task') + ' blocked';
-    sub.textContent = plural(t.open, 'task') + ' open across ' + plural(t.projects, 'project') + '.';
+    head.textContent = 'Nothing overdue, ' + plural(t.blocked, 'objective') + ' blocked';
+    sub.textContent = plural(t.open, 'objective') + ' open across ' + plural(t.projects, 'sortie') + '.';
   } else {
     head.textContent = 'Nothing overdue';
-    sub.textContent = plural(t.open, 'task') + ' open across ' + plural(t.projects, 'project') + '.';
+    sub.textContent = plural(t.open, 'objective') + ' open across ' + plural(t.projects, 'sortie') + '.';
   }
   if (notice) sub.textContent = notice + ' ' + sub.textContent;
 
   const stats = $('#homeStats');
   stats.innerHTML = '';
   stats.append(
-    statTile('Projects', t.projects),
-    statTile('Open tasks', t.open),
+    statTile('Sorties', t.projects),
+    statTile('Open objectives', t.open),
     statTile('Overdue', t.overdue, t.overdue ? 'late' : 'ok'),
     statTile('Blocked', t.blocked, t.blocked ? 'blocked' : 'ok'),
-    statTile('Open risks', t.openRisks, t.openRisks ? 'warn' : 'ok'),
+    statTile('Open hazards', t.openRisks, t.openRisks ? 'warn' : 'ok'),
     statTile('Done', t.done, 'ok')
   );
 
@@ -1616,13 +1624,13 @@ async function renderHome(notice) {
   cols.append(attentionBlock('Overdue', ov.attention.overdue, ov.today, 'Nothing is late.', 'task'));
   cols.append(attentionBlock('Due in ' + RUNWAY_DAYS + ' days', ov.attention.dueSoon, ov.today, 'Nothing due soon.', 'task'));
   cols.append(attentionBlock('Blocked', ov.attention.blocked, ov.today, 'Nothing is blocked.', 'task'));
-  cols.append(attentionBlock('Open risks', ov.attention.risks, ov.today, 'No open risks.', 'risk'));
+  cols.append(attentionBlock('Open hazards', ov.attention.risks, ov.today, 'No open hazards.', 'risk'));
   attn.append(cols);
 
   const grid = $('#homeProjectGrid');
   grid.innerHTML = '';
   if (!ov.projects.length) {
-    grid.append(el('p', { class: 'attnEmpty' }, 'No projects yet. Create one to start tracking work.'));
+    grid.append(el('p', { class: 'attnEmpty' }, 'No sorties yet. Create one to start tracking work.'));
   } else {
     ov.projects.forEach((p) => grid.append(projectTile(p)));
   }
@@ -1708,7 +1716,7 @@ function renderOwnerPicker() {
     const chip = el('button', {
       type: 'button',
       class: 'tagChip' + (on ? ' isOn' : ''),
-      title: (p.description ? p.description + ' — ' : '') + p.tasks + ' task' + (p.tasks === 1 ? '' : 's'),
+      title: (p.description ? p.description + ' — ' : '') + p.tasks + ' objective' + (p.tasks === 1 ? '' : 's'),
     }, p.name);
     chip.onclick = () => {
       if (on) editingOwners = editingOwners.filter((x) => x.toLowerCase() !== p.name.toLowerCase());
@@ -1778,8 +1786,8 @@ function renderTagPicker() {
         type: 'button',
         class: 'tagChip' + (on ? ' isOn' : '') + (t.scope === 'global' ? ' isGlobal' : '') + (full ? ' isFull' : ''),
         title: (t.description ? t.description + ' — ' : '') +
-          (t.scope === 'global' ? 'available to all projects' : 'this project only') +
-          ' · used by ' + t.uses + ' task' + (t.uses === 1 ? '' : 's'),
+          (t.scope === 'global' ? 'available to all sorties' : 'this sortie only') +
+          ' · used by ' + t.uses + ' objective' + (t.uses === 1 ? '' : 's'),
       });
       tagChipContent(t.name).forEach((n) => chip.append(n));
       if (full) chip.disabled = true;
@@ -1991,7 +1999,7 @@ async function renderAdmin() {
   if (adminSlug) {
     const vocab = await api('GET', 'projects/' + adminSlug + '/tags');
     const own = vocab.tags.filter((t) => t.scope === 'project');
-    if (!own.length) pt.append(el('tr', {}, el('td', { colspan: '4', class: 'muted' }, 'No tags scoped to this project.')));
+    if (!own.length) pt.append(el('tr', {}, el('td', { colspan: '4', class: 'muted' }, 'No tags scoped to this sortie.')));
     appendGrouped(pt, own, 'project');
   }
 
@@ -2111,7 +2119,7 @@ function wireAdmin() {
   };
   const gTag = add('#adminNewGlobalTag', (name) => api('POST', 'tags', { name }));
   const pTag = add('#adminNewProjectTag', (name) => {
-    if (!adminSlug) throw new Error('Choose a project first.');
+    if (!adminSlug) throw new Error('Choose a sortie first.');
     return api('POST', 'projects/' + adminSlug + '/tags', { name });
   });
   const person = add('#adminNewPerson', (name) => api('POST', 'people', { name }));

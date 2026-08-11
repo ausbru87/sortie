@@ -959,7 +959,7 @@ describe('PWA surface', () => {
 
   test('the manifest has what an install prompt requires', async () => {
     const m = (await s.req('GET', '/manifest.webmanifest')).body;
-    assert.equal(m.name, 'SORTIE');
+    assert.equal(m.name, 'Sorties');
     assert.ok(m.short_name.length <= 12, 'short_name must survive a home screen label');
     assert.equal(m.start_url, '/');
     assert.equal(m.scope, '/');
@@ -1677,8 +1677,9 @@ describe('overview (dashboard rollup)', () => {
     assert.equal(body.attention.overdue.items.length, 1);
     // Seed (or other) projects may also contribute overdue rows depending on
     // the calendar; the contract under test is cap vs total, not a fixed count.
-    assert.ok(body.attention.overdue.total >= dashOverdue,
+    assert.equal(body.attention.overdue.total, body.totals.overdue,
       'total is the real count, not the page size');
+    assert.ok(body.attention.overdue.total >= dashOverdue);
     assert.ok(body.attention.overdue.total > body.attention.overdue.items.length);
   });
 

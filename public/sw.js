@@ -17,7 +17,7 @@
  * is network-first and assets revalidate, so new deploys land on their own.
  */
 
-const VERSION = 'pt-v1';
+const VERSION = 'sorties-v2';
 const SHELL_CACHE = `shell-${VERSION}`;
 const ASSET_CACHE = `assets-${VERSION}`;
 
@@ -96,7 +96,7 @@ function offlineResponse() {
     '<!doctype html><meta charset="utf-8"><title>Offline</title>' +
     '<body style="font-family:system-ui;background:#131211;color:#f7f6ef;padding:2rem">' +
     '<h1 style="font-size:1.25rem">Offline</h1>' +
-    '<p style="color:#a8a49b">The tracker is on your local network. Reconnect and reload.</p>',
+    '<p style="color:#a8a49b">Sorties is offline. Reconnect and reload.</p>',
     { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
   );
 }
