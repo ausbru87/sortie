@@ -1,30 +1,52 @@
-# Project Tracker
+# Sorties
 
-A zero-dependency, single-binary-feel Node.js project tracker. Runs on any host with
-Node 22.5+. No `npm install`, no external services. Project documents stay as
-portable JSON; multi-user auth and project ACLs use SQLite (`data/tracker.db`).
+A zero-dependency, single-binary-feel Node.js work tracker for sorties (projects)
+and objectives (tasks). Runs on any host with Node 22.5+. No `npm install`, no
+external services. Sortie documents stay as portable JSON; multi-user auth and
+ACLs use SQLite (`data/tracker.db`).
 
-- A dashboard at `/` showing every project plus what needs attention now:
-  overdue, due soon, blocked, and open risks across all of them.
-- Multiple projects, each with its own tasks / workstreams / milestones / risks.
+This repository (`ausbru87/sortie`) is the single source for the product. Agent
+contributors: see **[AGENTS.md](AGENTS.md)**.
+
+**UI vocabulary** (API and stored JSON still use the older names in parentheses):
+
+| UI | API / storage |
+|---|---|
+| Sortie | project |
+| Objective | task |
+| Check | subtask |
+| Track | workstream |
+| Waypoint | milestone |
+| Hazard | risk |
+| Ready Room | personal backlog (per-user; not a shared sortie) |
+
+- A dashboard at `/` showing every sortie plus what needs attention now:
+  overdue, due soon, blocked, and open hazards across all of them.
+- Multiple sorties, each with objectives / tracks / waypoints / hazards.
+- **Ready Room** — a per-user personal backlog from the account menu (not shared).
 - Kanban board and list views, drag-and-drop, click-to-edit.
-- Markdown descriptions, subtasks, filters, search.
-- **Tags are a closed vocabulary** — global or project-scoped, max 4 per task —
+- Markdown descriptions, checks (subtasks), filters, search.
+- **Tags are a closed vocabulary** — global or sortie-scoped, max 4 per objective —
   so a typo can no longer mint a new tag.
-- **Assignees come from a roster** and may be plural; the stored value is
-  canonicalised, so one pair cannot be written two ways.
-- Dark and light themes (near-black ink + electric purple accent, Geist typeface).
-- Task states: `todo`, `in_progress`, `blocked`, `done`, `cancelled` (cancellation
-  requires a reason).
+- **Assignees** are the union of login users (by display name) and a manually
+  registered people roster; values may be plural and are canonicalised on write.
+- Dark and light themes (near-black ink + **blue** accent `#2f6feb`, Geist /
+  JetBrains Mono). Multi-user accounts can override accent under Appearance.
+- Objective states: `todo`, `in_progress`, `blocked`, `done`, `cancelled`
+  (cancellation requires a reason).
 - Data persisted to plain JSON files; human-readable Markdown / CSV exports
   regenerated on every save.
 - Documented, versioned HTTP API at `/api/v1` — see **[docs/api.md](docs/api.md)**
   and **[openapi.yaml](openapi.yaml)**.
-- Optional auth: shared `API_TOKEN`, per-user username/password, or OIDC SSO
-  (GitHub, Authelia, Keycloak). Project-level roles: owner / editor / viewer.
+- Optional auth: shared `API_TOKEN`, per-user username/password, or OIDC
+  (Keycloak, Authelia, GitHub). Prefer naming the configured provider in the UI
+  over a generic “SSO” label. Sortie-level roles: owner / editor / viewer.
 - ETag/`If-Match` optimistic concurrency.
-- An **[MCP server](mcp/)** so agents can drive the tracker.
+- An **[MCP server](mcp/)** so agents can drive Sorties over HTTP.
 - Installable as a **PWA** — works on an iPhone home screen, offline-tolerant.
+
+We are prototyping: local Docker on aquarius is the sandbox. Prefer visible
+iteration over polish-first process until homelab + GovCloud go live for real.
 
 ## Run it
 
@@ -34,20 +56,35 @@ node server.js
 PORT=8080 HOST=0.0.0.0 node server.js
 ```
 
-Then open <http://localhost:4173>. `/` is the dashboard, a project lives at
-`/p/<slug>`, and `/admin` manages the tag vocabulary and assignee roster. The
-glyph in the top-left goes back to the dashboard.
+Then open <http://localhost:4173>. `/` is the dashboard, a sortie lives at
+`/p/<slug>`, and `/admin` manages the tag vocabulary, assignee roster, users,
+and memberships. The glyph in the top-left goes back to the dashboard.
 
 That is the entire install. Node's standard library is the only dependency.
+
+### Docker multi-user sandbox
+
+For ACL / team testing on Compose (demo admin + seed members, optional PubSec
+sales fixture), see **[docker/README.md](docker/README.md)**. Short path:
+
+```sh
+cp docker/.env.example docker/.env
+docker compose -f docker/docker-compose.yml --env-file docker/.env up -d --build
+./docker/seed-demo-users.sh          # user1–user3 / password
+# optional fuller sales sandbox:
+./docker/seed-pubsec-sales.sh        # morgan/avery/jordan/casey / password
+```
+
+Open `/login` (demo admin is `admin` / `admin` when using the example env).
 
 ## Data layout
 
 ```
 data/
-  tracker.db                      # users, sessions, OIDC links, project memberships
-  registry.json                   # list of projects (slug, name, color, archived)
+  tracker.db                      # users, sessions, OIDC links, sortie memberships
+  registry.json                   # list of sorties (slug, name, color, archived)
   projects/
-    <slug>.json                   # per-project state (tasks/workstreams/milestones/risks)
+    <slug>.json                   # per-sortie state (tasks/workstreams/milestones/risks)
 exports/
   <slug>/
     TRACKER.md                    # regenerated on every save
@@ -59,6 +96,8 @@ openapi.yaml                      # API spec; also served at GET /openapi.yaml
 docs/api.md                       # API reference
 test/                             # API test suite (node --test)
 mcp/                              # MCP server for agents (the only npm deps)
+docker/                           # Compose image + local auth seeding
+helm/sortie/                      # Kubernetes (incl. GovCloud EKS)
 ```
 
 `data/` is the durable state. `exports/` is derived and safe to delete; it will be
@@ -66,7 +105,8 @@ rewritten on the next save. Both directories are created on first run.
 
 ### Persistence and reset
 
-- Copy `data/` to migrate the app to a new host. Everything is portable JSON.
+- Copy `data/` to migrate the app to a new host. Everything is portable JSON
+  plus `tracker.db`.
 - Delete `data/registry.json` (and optionally `data/projects/*.json`) to start
   fresh. The next launch will create an empty registry.
 - The server also auto-migrates a legacy single-project `data/project.json` into
@@ -74,10 +114,11 @@ rewritten on the next save. Both directories are created on first run.
 
 ## API surface
 
-Everything lives under **`/api/v1`**. The full reference is
-**[docs/api.md](docs/api.md)**; the machine-readable spec is
-**[openapi.yaml](openapi.yaml)**, which a running instance also serves at
-`GET /openapi.yaml`.
+Everything lives under **`/api/v1`**. Paths and JSON field names keep
+`project` / `task` / `subtask` / `workstream` / `milestone` / `risk` for
+compatibility. The full reference is **[docs/api.md](docs/api.md)**; the
+machine-readable spec is **[openapi.yaml](openapi.yaml)**, which a running
+instance also serves at `GET /openapi.yaml`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -85,8 +126,8 @@ Everything lives under **`/api/v1`**. The full reference is
 | `GET` | `/api/v1/meta` | Version, enum values, `authRequired`, limits. |
 | `GET` | `/api/v1/overview` | Cross-project rollup: totals, per-project counts, what needs attention. |
 | `GET/POST` | `/api/v1/tags` | Global tag vocabulary / register one. |
-| `GET/PATCH` | `/api/v1/settings` | Accent colour and classification banner. |
-| `GET/POST` | `/api/v1/people` | Assignee roster / register someone. |
+| `GET/PATCH` | `/api/v1/settings` | Accent colour and classification banner (accent is per-user when multi-user is on). |
+| `GET/POST` | `/api/v1/people` | Manual assignee roster / register someone (login users are also assignable). |
 | `GET/POST` | `/api/v1/projects` | List (with stats) / create. |
 | `GET/PATCH/DELETE` | `/api/v1/projects/:slug` | Registry entry; rename/recolour/archive; delete. |
 | `GET` | `/api/v1/projects/:slug/state` | The whole project document, with an `ETag`. |
@@ -106,7 +147,7 @@ is stable and `details` lists every invalid field on a `422`.
 > (`{ "projects": [...] }` rather than a bare array) and `DELETE` returns `204`.
 > See [the migration table](docs/api.md#migrating-from-the-unversioned-api).
 
-### Task shape
+### Task (objective) shape
 
 ```json
 {
@@ -124,22 +165,23 @@ is stable and `details` lists every invalid field on a `422`.
 }
 ```
 
-A subtask is a one-line `text` title (whitespace runs are collapsed on write, so
-it stays one line) plus optional `notes` detail. In the UI a subtask shows as a
-single line whatever its length; click it to expand and edit the title and the
-description.
+A subtask (check) is a one-line `text` title (whitespace runs are collapsed on
+write, so it stays one line) plus optional `notes` detail. In the UI a check
+shows as a single line whatever its length; click it to expand and edit the
+title and the description.
 
 Cancelled tasks additionally carry `cancelledReason` (required by the API; the UI
 prompts for it). The field is cleared automatically when a cancelled task moves
 back to an active status.
 
-### Workstreams and milestones
+### Workstreams and milestones (tracks / waypoints)
 
 They use short ids (`WS1`, `M2`, ...) that tasks reference. Three ways to manage
 them:
 
 - **The API.** Full CRUD at `/api/v1/projects/:slug/workstreams` and
-  `.../milestones`. This is the way; the UI does not yet edit them.
+  `.../milestones`. This is the way; the UI does not yet edit them as full
+  collections everywhere.
 - **Clone at project creation.** Pass `cloneFrom: "<slug>"` to inherit another
   project's workstream and milestone structure (with empty tasks / risks).
 - **Edit the JSON.** Stop the server, edit `data/projects/<slug>.json`, restart.
@@ -152,9 +194,10 @@ project, and deleting one that tasks still point at is refused with
 
 ## Agents (MCP)
 
-[`mcp/`](mcp/) is an MCP server that exposes the API as 26 tools, so an agent can
-read and edit projects, tasks, risks, workstreams and milestones. It talks to the
-tracker over HTTP and holds no data of its own.
+[`mcp/`](mcp/) is an MCP server that exposes the API as tools, so an agent can
+read and edit projects, tasks, risks, workstreams and milestones. It talks to
+Sorties over HTTP and holds no data of its own. Env vars still use the
+`TRACKER_*` names for compatibility.
 
 ```sh
 cd mcp && npm install
@@ -162,7 +205,7 @@ TRACKER_URL=http://localhost:4173 node index.js    # stdio transport
 ```
 
 See [mcp/README.md](mcp/README.md) for client configuration. This is the only part
-of the repo with dependencies — the tracker server itself stays zero-dependency.
+of the repo with dependencies — the Sorties server itself stays zero-dependency.
 
 ## Install it on a phone
 
@@ -203,7 +246,8 @@ cd mcp && npm test  # MCP suite  (needs npm install first)
 
 The API suite spawns real server processes against scratch directories under
 `os.tmpdir()`, so it never touches your `data/`. The MCP suite additionally drives
-a real stdio session — nothing is mocked.
+a real stdio session — nothing is mocked. PubSec sales fixture coverage:
+`node --test test/pubsec-sales.test.js`.
 
 ## Multi-user auth
 
@@ -218,12 +262,12 @@ curl -X POST http://localhost:4173/api/v1/auth/setup \
 # Option B — bootstrap on boot:
 BOOTSTRAP_ADMIN_USER=admin BOOTSTRAP_ADMIN_PASSWORD=choose-a-long-password node server.js
 
-# Option C — OIDC (Keycloak example):
+# Option C — OIDC (Keycloak example; Authelia is the same pattern):
 OIDC_PROVIDER=keycloak \
 OIDC_ISSUER=https://sso.example/realms/main \
-OIDC_CLIENT_ID=tracker \
+OIDC_CLIENT_ID=sortie \
 OIDC_CLIENT_SECRET=… \
-OIDC_REDIRECT_URI=https://tracker.example/api/v1/auth/oidc/callback \
+OIDC_REDIRECT_URI=https://sortie.example/api/v1/auth/oidc/callback \
 node server.js
 ```
 
@@ -231,9 +275,11 @@ GitHub App / OAuth App: set `OIDC_PROVIDER=github` (or `GITHUB_CLIENT_ID` /
 `GITHUB_CLIENT_SECRET`) and `OIDC_REDIRECT_URI`. Authelia uses standard OIDC
 discovery from `OIDC_ISSUER`.
 
-Project access is membership-based (`owner` / `editor` / `viewer`). Instance
-admins manage users and global tags/people/settings. The legacy `API_TOKEN` still
-works as a service admin for MCP.
+Sortie access is membership-based (`owner` / `editor` / `viewer`). Instance
+admins manage users and global tags/people/settings. Classification banner is
+instance-wide; accent is per signed-in user when multi-user is on. Login users
+are automatically selectable as assignees by display name. The legacy
+`API_TOKEN` still works as a service admin for MCP.
 
 ## Deployment
 
@@ -257,9 +303,10 @@ AWS GovCloud EKS migration runbooks are in **[docs/govcloud/](docs/govcloud/)**.
 **Do not run more than one replica against the same data volume.** Project write
 locks are in-process, and SQLite expects a single writer. Native FaaS (Lambda
 et al.) needs a storage rewrite — use a container platform with a volume instead.
+Do not add Vercel or Neon dependencies.
 
 ```sh
-docker compose -f docker/docker-compose.yml up -d --build   # local / single host
+docker compose -f docker/docker-compose.yml --env-file docker/.env up -d --build
 # or build once and reuse everywhere:
 docker build -f docker/Dockerfile -t sortie:local .
 ```
@@ -273,20 +320,20 @@ when auth is on, and it reads no project data.
 Still fine on any small VM with Node 22.5+:
 
 ```ini
-# /etc/systemd/system/project-tracker.service
+# /etc/systemd/system/sortie.service
 [Unit]
-Description=Project Tracker
+Description=Sorties
 After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/project-tracker
+WorkingDirectory=/opt/sortie
 ExecStart=/usr/bin/node server.js
 Environment=PORT=4173
 Environment=HOST=0.0.0.0
 Restart=on-failure
-User=tracker
-Group=tracker
+User=sortie
+Group=sortie
 
 [Install]
 WantedBy=multi-user.target
@@ -316,19 +363,27 @@ plain HTTP. OIDC redirect URIs should use that public HTTPS origin.
 | `DATA_DIR` | `./data` | Durable state (JSON projects + `tracker.db`). |
 | `EXPORTS_DIR` | `./exports` | Derived output. Override mainly for tests. |
 | `SESSION_TTL_MS` | `14d` | User session lifetime in milliseconds. |
+| `SORTIE_DOCUMENT_STORE` | *(unset)* | Optional module path for the document-store adapter. |
+| `SORTIE_IDENTITY_STORE` | *(unset)* | Optional module path for the identity-store adapter. |
 
 ## Backing up
 
 `data/` is the source of truth. `tar czf backup.tgz data/` is a complete backup.
 Restoring is `tar xzf backup.tgz` next to `server.js`. No migrations to run.
 
+## License
+
+Sorties is open source under the **[MIT License](LICENSE)** — free to use,
+modify, and distribute, with copyright and warranty disclaimer retained.
+
 ## Notes
 
-- Fonts (Geist / Geist Mono) are loaded from Google Fonts. The app degrades to
+- Fonts (Geist / JetBrains Mono) are loaded from Google Fonts. The app degrades to
   system sans-serif if that CDN is unreachable. Nothing else calls the internet.
-- Branding is deliberately generic: the header/footer glyph is three descending
-  bars, inlined in `public/index.html`, and `public/brand/logos/favicon.svg` is
-  the same shape. To re-skin, change `--accent` (and its `-hover`/`-soft`
-  relatives) in `public/styles.css` and swap those two glyphs.
+- Default brand accent is blue (`#2f6feb`). To re-skin globally, change `--accent`
+  (and its `-hover`/`-soft` relatives) in `public/styles.css`, or let users set
+  a personal accent under Appearance when multi-user auth is on. The header
+  glyph is three descending bars in `public/index.html` /
+  `public/brand/logos/favicon.svg`.
 - Static assets are served with `Cache-Control: no-cache` so edits during
   development show up immediately without a hard reload.
