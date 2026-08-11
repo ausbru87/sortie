@@ -102,10 +102,10 @@ aws ecr describe-images --repository-name project-tracker --region $REGION \
 
 Enable ECR image scanning on push, and gate the pipeline on the result.
 
-**There is no container build workflow in the repo.** `.github/workflows/` has
-only `ci.yml` after runbook 1. If you want CI to build and push, that workflow
-needs writing — and in GovCloud it likely needs a self-hosted runner or an
-OIDC-federated role rather than long-lived keys.
+**There is no build workflow, and no `.github/` directory at all.** Runbook 1
+step 4 adds a test-only `ci.yml`. If you want CI to build and push the image too,
+that job needs writing — and in GovCloud it likely needs a self-hosted runner or
+an OIDC-federated role rather than long-lived access keys.
 
 ---
 

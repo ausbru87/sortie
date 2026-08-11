@@ -51,7 +51,7 @@ Two things to get right while you are in there:
 
 **A mismatch to fix at the same time:** the `<link>` requests *Geist* and
 *JetBrains Mono*, but the CSS asks for `"Geist Mono"` as its second choice in
-all 30+ monospace declarations. `Geist Mono` is never downloaded — it is a dead
+all 36 monospace declarations. `Geist Mono` is never downloaded — it is a dead
 entry in every fallback chain. Decide which mono family you actually want and
 make the two agree.
 
@@ -67,7 +67,7 @@ drops packets silently rather than rejecting them, the page stalls until browser
 timeout. A proxy returning `403` or a TCP reset fails fast; a DNS blackhole does
 not. Do not rely on the fallback — vendor the fonts.
 
-Note also that `public/styles.css:109`, the classification banner itself, uses
+Note also that `public/styles.css:108`, the classification banner itself, uses
 the CDN-dependent mono stack. The marking renders in a fallback font today.
 
 ---
@@ -155,8 +155,8 @@ plus bare `res.writeHead(204)` calls at six sites and the OIDC redirects at
 
 ### CSP has a blocker you must handle
 
-`public/index.html` contains **two inline `<script>` blocks**: lines 29-64 and
-65-74. A `script-src 'self'` policy without a nonce or hash kills both, which
+`public/index.html` contains **two inline `<script>` blocks**: lines 29-67 and
+68-77. A `script-src 'self'` policy without a nonce or hash kills both, which
 would break the pre-paint theme bootstrap **and** the pre-paint classification
 banner replay (see item 5).
 
@@ -240,7 +240,7 @@ const CLASSIFICATION_LEVELS = [
 
 Caveats append after `//` (`classificationBanner()`, `server.js:877-885`), are
 uppercased and validated against `CAVEAT_RE`, and max 60 characters. The banner
-element lives in `<header>` (`public/index.html:78`), outside every view
+element lives in `<header>` (`public/index.html:85`), outside every view
 container, so it is structurally present on `/`, `/admin`, `/login`, and
 `/p/<slug>`. Rendering uses `textContent`, so the caveat has no injection path.
 **Default is `enabled: false`** — you must turn it on.
@@ -255,7 +255,7 @@ absent, and its route sits behind `checkAuth`.
 So on an unauthenticated `/login` load, the settings fetch returns 401 and the
 banner is never painted from the server. The **only** thing that can mark the
 login page is the `localStorage['tracker.settings']` replay at
-`public/index.html:44-62`. Which means the page renders **unmarked** for:
+`public/index.html:45-62`. Which means the page renders **unmarked** for:
 
 | Situation | Marked? |
 |---|---|
@@ -265,7 +265,7 @@ login page is the `localStorage['tracker.settings']` replay at
 | `GET /settings` failing for an authenticated user | **No** — `app.js:1171-1175` only `console.warn`s |
 | Returning browser that previously signed in with the banner on | Yes |
 
-The source comments at `public/index.html:36-43` acknowledge this: *"The very
+The source comments at `public/index.html:41-43` acknowledge this: *"The very
 first visit in a new browser has nothing cached and will still show that frame.
 The banner is a visual aid, not access control; treat it as such."*
 
@@ -296,56 +296,59 @@ fallback over the least-sensitive one.
 
 ---
 
-## 6. The secret-redaction logger is dead code — P2
+## 6. No structured logging and no secret redaction — P2
 
-`lib/log.js` implements namespace-filtered structured logging to stderr with
-automatic secret redaction, and `README.md:96-172` documents it at length,
-including a table of redaction patterns.
+This repository has **no logging abstraction at all.** There is no `lib/log.js`
+here — that module exists only on the internal branch, where it was also dead
+code that nothing imported. Do not port it without reading the gap list at the
+end of this item.
 
-**Nothing imports it.** A search for `require('./log')` /
-`require('../lib/log')` finds hits only inside `lib/log.js` itself. It guards
-zero log lines.
+What runs today is bare `console` calls:
 
-What actually runs is `console.log`/`console.error`:
+- `server.js:2590-2594` — per-request log. **Safe:** `pathname` has the query
+  string already stripped at `:2582`, so the `?token=` redirect from item 4 does
+  not reach stdout.
+- `server.js:1255` — full stack traces to stdout on any 500.
+- `lib/auth-routes.js:459` — bootstrap admin username only. Safe;
+  `BOOTSTRAP_ADMIN_PASSWORD` is read at `:448` and never logged.
 
-- `server.js:2590-2594` — request log, query string stripped (safe)
-- `server.js:1255` — full stack traces to stdout on any 500
-- `lib/auth-routes.js:459` — bootstrap admin username only (safe)
+No secret redaction exists on any of these paths. Today the exposure is small
+because so little is logged — but it means there is no safety net if anyone adds
+a debug line during the migration, which is exactly when people do.
 
-### Two decisions
+### Decisions
 
-**Either wire it up or delete it and correct the README.** Documented security
-controls that do not execute are worse than absent ones, because they get
-credited in a review.
+1. **Decide whether you need structured, redacting logs at all.** If your
+   controls require audit logging of authentication events, none exists — there
+   is no log line for a successful login, a failed login, a session revocation,
+   or a permission denial. That is a bigger gap than redaction.
+2. **Consider whether `server.js:1255` should emit stack traces to stdout in
+   production.** In a controlled environment those go to CloudWatch and may
+   contain request context.
+3. **If you port the internal branch's `lib/log.js`, fix these first.** They were
+   found by reading that implementation, and its test suite covers none of them:
 
-If you wire it up, fix these gaps first — they were found by reading the
-implementation, and `test/log.test.js` does not cover any of them:
-
-1. **camelCase keys are not matched.** The pattern is
-   `/\b(token|secret|...|code|...)\b/i`, and `\b` does not fire before a
-   capital: `\bcode\b` does not match `authCode`. The snake_case forms in the
-   list (`access_token`, `client_secret`, `id_token`, `code_verifier`) match, but
-   **the camelCase names this codebase actually uses do not** —
-   `clientSecret` (`lib/oidc.js:34`), `accessToken`, `refreshToken`, `idToken`.
-   This is the sharpest gap.
-2. **Session tokens fall under the length backstop.**
-   `crypto.randomBytes(32).toString('base64url')` is 43 characters, below the
-   64-character threshold. A raw session token logged under a benign key is not
-   redacted. Same for `state` and `nonce` (32 chars) and the PKCE verifier (43).
-   They are saved only by their key names.
-3. **Redaction is one level deep.** `{ user: { access_token: '...' } }` passes
-   through; the nested object is not a string so the length rule does not catch
-   it either, and it is then `JSON.stringify`d verbatim.
-4. **Arrays pass through wholesale.**
-5. **The message string is never redacted** — only the fields object is.
-   `log('exchanged code ' + code)` leaks.
-6. **Missing key names:** `apiKey`, `api_key`, `key`, `credential`, `passwd`,
-   `pwd`, `private_key`, `salt`, `hash`, `sig`, `signature`.
-7. **No `Error` or `Buffer` handling.** A `Buffer` serializes to
-   `{"type":"Buffer","data":[...]}` — raw key material as a byte array.
-
-Separately, consider whether `server.js:1255` should emit stack traces to
-stdout in production at all.
+   - **camelCase keys are not matched.** The pattern is
+     `/\b(token|secret|...|code|...)\b/i`, and `\b` does not fire before a
+     capital: `\bcode\b` does not match `authCode`. The snake_case forms in the
+     list match, but **the camelCase names this codebase actually uses do not** —
+     `clientSecret` (`lib/oidc.js:34`), `accessToken`, `refreshToken`, `idToken`.
+     This is the sharpest gap.
+   - **Session tokens slip under the length backstop.**
+     `crypto.randomBytes(32).toString('base64url')` is 43 characters, below the
+     64-character threshold. A raw session token logged under a benign key is not
+     redacted. Same for `state` and `nonce` (32 chars) and the PKCE verifier
+     (43). They are saved only by their key names matching.
+   - **Redaction is one level deep.** `{ user: { access_token: '...' } }` passes
+     through; the nested object is not a string, so the length rule does not
+     catch it either, and it is then `JSON.stringify`d verbatim.
+   - **Arrays pass through wholesale.**
+   - **The message string is never redacted** — only the fields object is.
+     `log('exchanged code ' + code)` leaks.
+   - **Missing key names:** `apiKey`, `api_key`, `key`, `credential`, `passwd`,
+     `pwd`, `private_key`, `salt`, `hash`, `sig`, `signature`.
+   - **No `Error` or `Buffer` handling.** A `Buffer` serializes to
+     `{"type":"Buffer","data":[...]}` — raw key material as a byte array.
 
 ---
 
@@ -437,11 +440,14 @@ every session resolve. Acceptable as-is; recorded for completeness.
 
 ## 9. Two dead routes producing 404s — P3
 
-`public/app.js:114` navigates to `/auth/login` on **any** API 401, and
-`public/index.html:131` links `/auth/logout`. Neither route exists —
-`server.js:2586` aliases only `/auth/callback`, and the SPA fallback list at
-`:2635-2640` covers `/`, `/admin`, `/login`, and `/p/<slug>`. Both fall through
-to `serveStatic` and 404.
+`public/app.js:114` navigates to `/auth/login` on **any** API 401. That route
+does not exist — `server.js:2586` aliases only `/auth/callback`, and the SPA
+fallback list at `:2635-2640` covers `/`, `/admin`, `/login`, and `/p/<slug>`.
+It falls through to `serveStatic` and 404s.
+
+(A companion `/auth/logout` link exists only on the internal branch's
+`public/index.html`; this repository does not have it. Logout correctly uses
+`POST /api/v1/auth/logout` via `public/app.js:1303`.)
 
 Practical effect: an expired session mid-use drops the user on a 404 page rather
 than the login screen.
@@ -460,7 +466,7 @@ references resolve to elements in `index.html`; it will not catch a bad route.
 npm test
 ```
 
-Expect **243 passing** before you start. Item 2 requires updating
+Expect **192 passing** before you start. Item 2 requires updating
 `test/auth.test.js:272-301`. Items 3, 5, and 7 warrant new tests —
 `test/auth.test.js` is the required home for anything auth-related per
 `AGENTS.md`, and `test/api.test.js` holds the classification-banner assertions

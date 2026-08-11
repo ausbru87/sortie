@@ -9,7 +9,7 @@ Read this file first, then work the three runbooks in order.
 
 | Order | Runbook | What it does |
 |---|---|---|
-| 1 | [`decommission-vercel.md`](decommission-vercel.md) | Strips the Vercel/Neon overlay and collapses to one repository. Purely subtractive. |
+| 1 | [`decommission-vercel.md`](decommission-vercel.md) | Tears down the Vercel/Neon resources and archives the downstream repo. Short — **this repository is already clean.** |
 | 2 | [`controlled-data-hardening.md`](controlled-data-hardening.md) | Closes the egress, marking, logging, and file-permission gaps that matter for controlled data. Application code changes. |
 | 3 | [`eks-deployment.md`](eks-deployment.md) | Builds the image, fixes the Kubernetes manifests, and deploys. |
 
@@ -23,6 +23,13 @@ turning on ALB access logging, which the deployment runbook does.
 **The Vercel deployment and the `coder-internal/sortie` repository are being
 decommissioned.** There is no production data to migrate. Do not write a data
 export script; do not attempt to preserve the Neon database.
+
+**Nothing needs to be stripped out of this repository.** The two-repository
+discipline held: every Vercel and Neon artifact — `api/index.js`, `vercel.json`,
+`deploy/vercel/`, the `@neondatabase/serverless` dependency, both deploy
+workflows — lived only in `coder-internal/sortie`. Verified against
+`origin/main`: all absent, and `package.json` has no `dependencies` block at
+all. Archiving the downstream repository disposes of the entire overlay.
 
 **`ausbru87/sortie` becomes the single repository.** The two-repo
 canonical/downstream split, the `sync-personal.yml` automation, and the
@@ -97,28 +104,33 @@ documents are wrong:
   `lib/oidc.js` (OIDC/OAuth2), `lib/auth-routes.js` (handlers). The login UI is
   the `/login` view in `public/index.html`, rendered by `renderLogin()` in
   `public/app.js`.
-- **`README.md` lines 44-95 describe an authentication layer that does not
-  exist.** It documents `SESSION_SECRET`, an HS256 JWT cookie named
-  `sortie_session` with an 8-hour TTL, `/auth/me`, and `GET /auth/login`. In
-  reality sessions are opaque random tokens stored as SHA-256 hashes in
-  `tracker.db`, sent as `Authorization: Bearer`, with a 14-day TTL. There is no
-  cookie by that name anywhere in the tree. That section also documents
-  `AUTH_ALLOWED_DOMAINS` and `AUTH_ALLOWED_GROUPS` as working group
-  enforcement; **no code reads either variable.** Do not rely on that section,
-  and do not assume group-based access restriction is in effect.
-- **`/auth/login` and `/auth/logout` are dead routes.** `public/app.js:114`
-  navigates to `/auth/login` whenever an API call returns 401, and
-  `public/index.html:131` links `/auth/logout`. Neither is routed —
-  `server.js:2586` aliases only `/auth/callback`. Both 404. An expired session
-  mid-use therefore lands the user on a 404 page. Worth fixing while you are
-  in here; it is a two-line change in `requestHandler`.
-- **`lib/log.js` is dead code.** Nothing imports it. The secret-redaction
-  behaviour documented at length in `README.md:96-172` guards zero log lines
-  today. See runbook 2.
-- The application has **no runtime dependencies** once
-  `@neondatabase/serverless` is removed, and the `Dockerfile` installs nothing
-  — it copies an explicit allowlist of files. The Neon package was never in the
-  runtime image.
+- **Sessions are opaque tokens, not JWTs.** `crypto.randomBytes(32)`, stored as
+  SHA-256 hashes in `tracker.db`, sent as `Authorization: Bearer`, 14-day TTL,
+  held in browser `localStorage`. If you encounter documentation describing an
+  HS256 `sortie_session` cookie with an 8-hour TTL and a `SESSION_SECRET`, that
+  describes a layer which was never in this repository — it appears only in the
+  internal branch's README and is wrong there too.
+- **`SESSION_SECRET`, `APP_BASE_URL`, `AUTH_ALLOWED_DOMAINS`, and
+  `AUTH_ALLOWED_GROUPS` are read by no code.** In particular, **do not assume
+  group-based access restriction exists.** It is not implemented. Restrict access
+  through IdP-side client assignment.
+- **`id_token` signatures are never verified.** `oidcProfile()`
+  (`lib/oidc.js:272`) base64-decodes the payload without checking the signature,
+  and `jwks_uri` is never read from the discovery document. The nonce *is*
+  checked when present, and the authorization-code flow over TLS with a
+  confidential client carries most of the assurance — but if your controls
+  require JWKS validation, it is absent.
+- **`/auth/login` is a dead route.** `public/app.js:114` navigates there whenever
+  an API call returns 401, but `server.js:2586` aliases only `/auth/callback`,
+  so it falls through to `serveStatic` and 404s. An expired session mid-use lands
+  the user on a 404 page. Two-line fix; see runbook 2 item 9.
+- **The application has no runtime dependencies and the `Dockerfile` installs
+  nothing** — it copies an explicit allowlist of files, so there is no
+  `node_modules` in the image and no lockfile is consumed at build time. That is
+  a hardening positive: no third-party layer to scan or attest.
+- **There is no CI.** `origin/main` has no `.github/` directory; the workflows
+  lived downstream. The test suite is the main safety net and nothing runs it.
+  See runbook 1 step 4.
 
 ## Verification baseline
 
@@ -128,7 +140,7 @@ Before changing anything, establish the baseline:
 npm test
 ```
 
-Expect **243 passing, 0 failing** (`node --test test/*.test.js`, no
+Expect **192 passing, 0 failing** (`node --test test/*.test.js`, no
 dependencies). Every runbook here ends by returning to this command. If the
 baseline does not reproduce, stop and find out why before proceeding.
 
