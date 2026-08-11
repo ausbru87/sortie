@@ -1,0 +1,21 @@
+# Homelab / local cluster overlay
+image:
+  repository: sortie
+  tag: local
+  pullPolicy: IfNotPresent
+
+persistence:
+  size: 1Gi
+
+ingress:
+  enabled: false
+
+# Example: enable nginx ingress when ready
+# ingress:
+#   enabled: true
+#   className: nginx
+#   hosts:
+#     - host: sortie.home.arpa
+#       paths:
+#         - path: /
+#           pathType: Prefix

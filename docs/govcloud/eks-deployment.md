@@ -1,31 +1,31 @@
 # Runbook 3 — deploy to AWS GovCloud EKS
 
-Takes the existing `deploy/k8s/` manifests to a working, hardened GovCloud
-deployment. Run after runbooks 1 and 2.
+Takes the Helm chart at `helm/sortie/` (start from `values-govcloud.yaml`) to a
+working, hardened GovCloud deployment. Run after runbooks 1 and 2.
 
 The YAML here shows the *shape* of what is needed. Every ARN, key ID,
 certificate, subnet, and storage class must be replaced with real values from
-your environment — this was written without GovCloud access.
+your environment — this was written without GovCloud access. Prefer setting
+fields via Helm values overlays rather than forking templates.
 
 ---
 
 ## ⚠️ Two warnings before you start
 
-**1. The manifests as committed deploy an application with no authentication.**
-In `deploy/k8s/deployment.yaml`, the entire auth environment block — lines 45-78
-— is commented out. That includes `AUTH_REQUIRED`, `API_TOKEN`,
-`BOOTSTRAP_ADMIN_*`, and every `OIDC_*` variable. `kubectl apply -f deploy/k8s/`
-today yields a fully open tracker where anyone who can reach the ingress has
-full read/write access to every project. Do not apply these manifests to a
-network path that reaches controlled data until step 5 is done.
+**1. Default chart values deploy an application with no authentication.**
+`extraEnv` and secrets are empty until you set them (see
+`helm/sortie/values-govcloud.yaml` for the intended Auth/OIDC placeholders).
+`helm upgrade --install` without those values yields a fully open tracker where
+anyone who can reach the ingress has full read/write access to every project.
+Do not expose a network path that reaches controlled data until step 5 is done.
 
 **2. `replicas: 1` is a correctness requirement, not a cost decision.**
 Project write locks are an in-process mutex, and SQLite expects a single writer.
 Two replicas against the same volume will corrupt authentication state and
-silently lose project writes. `deployment.yaml:9-11` says so; `pvc.yaml:8-10`
-repeats it. Nothing *enforces* it — a `kubectl scale` or GitOps drift is enough
-to break the data. Consider an admission policy (Kyverno/OPA) that pins the
-replica count, and never attach an HPA.
+silently lose project writes. The chart hard-codes `replicas: 1` and
+`strategy: Recreate`, and fails render if `replicaCount > 1`. Still consider an
+admission policy (Kyverno/OPA) that pins the replica count, and never attach an
+HPA.
 
 **ARN partition:** GovCloud uses `arn:aws-us-gov:`, not `arn:aws:`. This is the
 single most common copy-paste failure in GovCloud manifests. Every ARN below is
@@ -59,12 +59,12 @@ will hang in `Pending` without them.
 
 ## Step 1 — build and push the image
 
-**Replace the base image.** `Dockerfile:8` is `FROM node:22-alpine`, a floating
-Docker Hub tag with no digest pin. For a regulated environment this fails
-supply-chain provenance — you cannot reproduce a build or prove which CVE set
-shipped. Alpine/musl is also awkward where FIPS-validated crypto is required,
-and this application uses `node:crypto` for session token generation and
-password hashing.
+**Replace the base image.** `docker/Dockerfile` uses `FROM node:22-alpine`, a
+floating Docker Hub tag with no digest pin. For a regulated environment this
+fails supply-chain provenance — you cannot reproduce a build or prove which CVE
+set shipped. Alpine/musl is also awkward where FIPS-validated crypto is
+required, and this application uses `node:crypto` for session token generation
+and password hashing.
 
 Move to an approved, digest-pinned base — Iron Bank, Chainguard, or
 UBI9-minimal plus Node, per your organization's policy:
@@ -86,16 +86,16 @@ Then build and push:
 ```sh
 ACCOUNT=<your-account-id>
 REGION=us-gov-west-1
-REPO=$ACCOUNT.dkr.ecr.$REGION.amazonaws.com/project-tracker
+REPO=$ACCOUNT.dkr.ecr.$REGION.amazonaws.com/sortie
 
 aws ecr get-login-password --region $REGION \
   | docker login --username AWS --password-stdin $ACCOUNT.dkr.ecr.$REGION.amazonaws.com
 
-docker build -t $REPO:$(git rev-parse --short HEAD) .
+docker build -f docker/Dockerfile -t $REPO:$(git rev-parse --short HEAD) .
 docker push $REPO:$(git rev-parse --short HEAD)
 
 # Capture the digest — deploy by digest, never by tag.
-aws ecr describe-images --repository-name project-tracker --region $REGION \
+aws ecr describe-images --repository-name sortie --region $REGION \
   --image-ids imageTag=$(git rev-parse --short HEAD) \
   --query 'imageDetails[0].imageDigest' --output text
 ```
@@ -111,8 +111,10 @@ an OIDC-federated role rather than long-lived access keys.
 
 ## Step 2 — namespace with Pod Security Admission
 
-`deploy/k8s/namespace.yaml` is a bare 4-line Namespace with no PSA labels, so
-nothing enforces the pod security settings the Deployment specifies. Add:
+The chart can create a Namespace (`namespace.create: true`) but defaults do not
+set PSA labels. Nothing enforces the pod security settings the Deployment
+specifies until you add them (via `namespace.labels` or an external Namespace
+manifest). Example:
 
 ```yaml
 apiVersion: v1
@@ -135,9 +137,10 @@ Deployment until it is admitted.
 
 ## Step 3 — storage
 
-`deploy/k8s/pvc.yaml:15` has `storageClassName` **commented out**, so the PVC
+Default chart values leave `persistence.storageClassName` empty, so the PVC
 binds to whatever cluster default exists — often the deprecated in-tree `gp2`,
-or nothing at all on clusters with no default. Create an explicit class:
+or nothing at all on clusters with no default. Set it in
+`values-govcloud.yaml` and/or create an explicit class:
 
 ```yaml
 apiVersion: storage.k8s.io/v1
@@ -189,9 +192,9 @@ locking hazards. `tracker.db` holds all authentication state.
 
 ## Step 4 — ServiceAccount
 
-There is **no ServiceAccount anywhere** in `deploy/k8s/`, and no
-`serviceAccountName` in the Deployment, so the pod runs as the namespace
-`default` SA with an auto-mounted API token it never uses.
+Chart defaults leave `serviceAccount.create: false`, so the pod runs as the
+namespace `default` SA with an auto-mounted API token it never uses unless you
+enable the chart SA (see commented block in `values-govcloud.yaml`). Example:
 
 ```yaml
 apiVersion: v1
@@ -214,16 +217,15 @@ surface. Reference the SA from the pod spec and keep
 
 ## Step 5 — secrets and the auth environment
 
-**This is the step that closes warning 1.** Uncomment and complete the
-environment block at `deployment.yaml:45-78`.
+**This is the step that closes warning 1.** Set `extraEnv` / `existingSecret`
+(see `helm/sortie/values-govcloud.yaml` and `helm/sortie/values.yaml`).
 
 At minimum, `AUTH_REQUIRED=1` must be set. Without it, and with no users in the
 database, the application is open.
 
-`deploy/k8s/secret.example.yaml` is a plaintext `stringData` template with
-`bootstrap-admin-user: "admin"` and `bootstrap-admin-password: "replace-me"`. It
-is a copy-and-edit footgun. For GovCloud, prefer external secret material so
-credentials never exist as a Kubernetes Secret at all:
+The chart can optionally create a Secret from `secret.*` values for
+bootstrapping — treat that as a footgun in GovCloud. Prefer external secret
+material so credentials never exist as plaintext in values files:
 
 - **AWS Secrets Manager via the Secrets Store CSI driver** (`secrets-store.csi.k8s.io`
   plus the AWS provider), mounted as files. Requires the IRSA role from step 4.
@@ -288,13 +290,15 @@ In the Keycloak client configuration:
 
 ## Step 6 — Deployment fixes
 
-Working from the current `deploy/k8s/deployment.yaml`:
+Working from `helm/sortie` values (and template overrides only if needed):
 
-**Image** (`:31-32`) — replace `project-tracker:local` / `IfNotPresent`:
+**Image** — replace `sortie:local` / `IfNotPresent`:
 
 ```yaml
-image: <account>.dkr.ecr.us-gov-west-1.amazonaws.com/project-tracker@sha256:<digest>
-imagePullPolicy: IfNotPresent   # correct when pinning by digest
+image:
+  repository: <account>.dkr.ecr.us-gov-west-1.amazonaws.com/sortie
+  tag: sha256:<digest>
+  pullPolicy: IfNotPresent   # correct when pinning by digest
 ```
 
 **Pod securityContext** (`:23-27`) — add seccomp and the SA:
@@ -399,8 +403,8 @@ for a process that regenerates every export at boot.
 ## Step 7 — graceful shutdown (application code)
 
 `server.js` registers **no signal handlers at all** — a grep for `SIGTERM`,
-`SIGINT`, and `process.on` returns nothing, despite `STOPSIGNAL SIGTERM` in the
-`Dockerfile`. Node's default action on SIGTERM is immediate exit.
+`SIGINT`, and `process.on` returns nothing, despite `STOPSIGNAL SIGTERM` in
+`docker/Dockerfile`. Node's default action on SIGTERM is immediate exit.
 
 Combined with `strategy: Recreate`, **every rollout is a hard kill.** In-flight
 requests are dropped and the SQLite handle is never closed. `closeDb` is
@@ -432,16 +436,13 @@ process exits on its own terms rather than being `SIGKILL`ed.
 
 ## Step 8 — Service and Ingress
 
-The Service (`deploy/k8s/service.yaml`) is already the right shape: ClusterIP,
-port 80 → named target port `http`. No changes needed for an ALB with
-`target-type: ip`.
+The chart Service is already the right shape: ClusterIP, port 80 → named
+target port `http`. No changes needed for an ALB with `target-type: ip`.
 
-**The Ingress needs a rewrite.** `deploy/k8s/ingress.yaml` is 29 lines whose
-functional content is entirely commented out — the `annotations:` block contains
-only comments, `ingressClassName` is commented at line 15, and the TLS block is
-commented at 27-29. Applied as-is it creates an Ingress with an empty
-annotations map and no class, which **no controller will claim**. It silently
-does nothing.
+**Ingress must be enabled with real ALB annotations.** Defaults leave
+`ingress.enabled: false`. `values-govcloud.yaml` turns it on with placeholder
+ALB annotations — replace ARNs/subnets/hostname before apply, or the controller
+will not produce a usable load balancer. Example shape:
 
 Also note `cert-manager.io/cluster-issuer: letsencrypt` at line 13 is
 **unusable in GovCloud** — public ACME endpoints are generally unreachable or

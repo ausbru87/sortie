@@ -244,14 +244,14 @@ filesystem/SQLite adapters; optional persistent adapters can be injected
 without forking application code. See
 [`docs/deployment-adapters.md`](docs/deployment-adapters.md).
 
-Full notes and manifests live in **[deploy/README.md](deploy/README.md)**.
+Full notes live in **[deploy/README.md](deploy/README.md)**.
 AWS GovCloud EKS migration runbooks are in **[docs/govcloud/](docs/govcloud/)**.
 
 | Runtime | Entry point |
 |---|---|
 | Bare process / systemd | `node server.js` (unit below) |
-| Docker / Compose | [`Dockerfile`](Dockerfile) + [`docker-compose.yml`](docker-compose.yml) |
-| Kubernetes (incl. GovCloud EKS) | [`deploy/k8s/`](deploy/k8s/) |
+| Docker / Compose | [`docker/`](docker/) |
+| Kubernetes (incl. GovCloud EKS) | [`helm/sortie/`](helm/sortie/) |
 | Container platforms (Cloud Run, ECS Fargate, …) | [`deploy/serverless/`](deploy/serverless/) |
 
 **Do not run more than one replica against the same data volume.** Project write
@@ -259,9 +259,9 @@ locks are in-process, and SQLite expects a single writer. Native FaaS (Lambda
 et al.) needs a storage rewrite — use a container platform with a volume instead.
 
 ```sh
-docker compose up -d --build          # local / single host
+docker compose -f docker/docker-compose.yml up -d --build   # local / single host
 # or build once and reuse everywhere:
-docker build -t project-tracker:local .
+docker build -f docker/Dockerfile -t sortie:local .
 ```
 
 Mount `/app/data` (or set `DATA_DIR`) so state survives restarts. `exports/` is

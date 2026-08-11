@@ -1,0 +1,60 @@
+# GovCloud EKS overlay — placeholders only.
+# Full hardening (PSA labels, IRSA, digest pins, ALB access logs, readOnlyRootFilesystem)
+# lives in docs/govcloud/eks-deployment.md. Set those fields here without forking templates.
+
+image:
+  # repository: <account>.dkr.ecr.us-gov-west-1.amazonaws.com/sortie
+  repository: REPLACE_ECR_REPO
+  # Prefer digest in production: tag: sha256:…
+  tag: REPLACE_TAG
+  pullPolicy: Always
+
+persistence:
+  size: 5Gi
+  # EBS CSI gp3 (or your cluster default) — see runbook 3
+  storageClassName: REPLACE_STORAGE_CLASS
+
+ingress:
+  enabled: true
+  className: alb
+  annotations:
+    kubernetes.ingress.kubernetes.io/scheme: internal
+    kubernetes.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    # alb.ingress.kubernetes.io/certificate-arn: arn:aws-us-gov:acm:…
+    # alb.ingress.kubernetes.io/security-groups: sg-…
+    # alb.ingress.kubernetes.io/subnets: subnet-…,subnet-…
+  hosts:
+    - host: REPLACE_HOSTNAME
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+extraEnv:
+  AUTH_REQUIRED: "1"
+  OIDC_PROVIDER: keycloak
+  # OIDC_ISSUER: https://keycloak.example/realms/main
+  # Public HTTPS callback — must match IdP client config
+  # OIDC_REDIRECT_URI: https://REPLACE_HOSTNAME/api/v1/auth/oidc/callback
+
+# Prefer Secrets Manager / External Secrets; do not put real values in this file.
+secret:
+  create: false
+
+existingSecret: sortie
+
+# Optional: chart-created Namespace with PSA labels (runbook 3)
+# namespace:
+#   create: true
+#   labels:
+#     pod-security.kubernetes.io/enforce: restricted
+#     pod-security.kubernetes.io/audit: restricted
+#     pod-security.kubernetes.io/warn: restricted
+
+# Optional IRSA (runbook 3)
+# serviceAccount:
+#   create: true
+#   name: sortie
+#   annotations:
+#     eks.amazonaws.com/role-arn: arn:aws-us-gov:iam::<account>:role/sortie

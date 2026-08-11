@@ -36,9 +36,10 @@ canonical/downstream split, the `sync-personal.yml` automation, and the
 old "keep the app deployment-neutral for a Vercel overlay" constraint are
 gone. `AGENTS.md` and CI now reflect that.
 
-**Target is AWS GovCloud EKS**, using the existing `deploy/k8s/` manifests as a
-starting point. Not Fargate, not Cloud Run, not Lambda. The application is a
-long-lived Node 22.5+ process with a persistent volume and exactly one writer.
+**Target is AWS GovCloud EKS**, using the Helm chart at `helm/sortie/` (and
+`values-govcloud.yaml`) as a starting point. Not Fargate, not Cloud Run, not
+Lambda. The application is a long-lived Node 22.5+ process with a persistent
+volume and exactly one writer.
 
 **This deployment will hold controlled data.** That is the premise behind
 runbook 2. If that premise changes, runbook 2 is the part to revisit.
@@ -70,7 +71,7 @@ a simplification rather than a rewrite:
 - The application's own `README.md` already said it: *"Native FaaS needs a
   storage rewrite — use a container platform with a volume instead."*
 
-`Dockerfile`, `docker-compose.yml`, and `deploy/k8s/` already exist and are
+`docker/` (Dockerfile + Compose) and `helm/sortie/` already exist and are
 first-class. The container path is not new work.
 
 ## What to keep
@@ -124,7 +125,7 @@ documents are wrong:
   an API call returns 401, but `server.js:2586` aliases only `/auth/callback`,
   so it falls through to `serveStatic` and 404s. An expired session mid-use lands
   the user on a 404 page. Two-line fix; see runbook 2 item 9.
-- **The application has no runtime dependencies and the `Dockerfile` installs
+- **The application has no runtime dependencies and `docker/Dockerfile` installs
   nothing** — it copies an explicit allowlist of files, so there is no
   `node_modules` in the image and no lockfile is consumed at build time. That is
   a hardening positive: no third-party layer to scan or attest.

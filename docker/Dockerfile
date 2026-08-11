@@ -1,6 +1,9 @@
 # Portable runtime image for Docker, Compose, Kubernetes, and container
 # serverless platforms (Cloud Run, ECS Fargate, Knative, etc.).
 #
+# Build from the repo root (context = .):
+#   docker build -f docker/Dockerfile -t sortie:local .
+#
 # Durable state lives under DATA_DIR (default /app/data): JSON project docs
 # plus SQLite auth/ACL state at data/tracker.db. Mount a volume there.
 # Do not run more than one replica against the same volume — project write

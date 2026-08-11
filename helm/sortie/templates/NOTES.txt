@@ -1,0 +1,20 @@
+Sorties ({{ .Release.Name }}) installed in namespace {{ .Release.Namespace }}.
+
+Image: {{ .Values.image.repository }}:{{ .Values.image.tag }}
+Replicas: 1 (hard-coded — do not scale)
+
+{{- if .Values.ingress.enabled }}
+Ingress host(s):
+{{- range .Values.ingress.hosts }}
+  - http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
+{{- end }}
+When using OIDC, set OIDC_REDIRECT_URI to
+  https://<public-host>/api/v1/auth/oidc/callback
+{{- else }}
+No ingress enabled. Port-forward to reach the app:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "sortie.fullname" . }} 4173:{{ .Values.service.port }}
+{{- end }}
+
+Auth: defaults deploy with no authentication until you set extraEnv / secrets.
+Prefer an external Secret (existingSecret) in GovCloud — see docs/govcloud/eks-deployment.md.

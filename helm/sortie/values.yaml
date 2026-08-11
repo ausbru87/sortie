@@ -1,0 +1,126 @@
+# Default values for a portable cluster.
+# Image renamed from project-tracker → sortie.
+
+# REQUIRED: keep at 1. Project locks are in-process; SQLite needs a single writer.
+# The Deployment template hard-codes replicas: 1 regardless of this value.
+replicaCount: 1
+
+image:
+  repository: sortie
+  tag: local
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+namespace:
+  # Create a Namespace resource from the chart (set false if --create-namespace / external)
+  create: false
+  # Optional labels (e.g. PSA) — see docs/govcloud/eks-deployment.md
+  labels: {}
+
+serviceAccount:
+  create: false
+  name: ""
+  annotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  capabilities:
+    drop: ["ALL"]
+
+service:
+  type: ClusterIP
+  port: 80
+
+persistence:
+  enabled: true
+  accessModes:
+    - ReadWriteOnce
+  size: 1Gi
+  # storageClassName: ""
+  storageClassName: ""
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: tracker.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: sortie-tls
+  #    hosts:
+  #      - tracker.example.com
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 30
+  timeoutSeconds: 5
+
+readinessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  initialDelaySeconds: 3
+  periodSeconds: 10
+  timeoutSeconds: 3
+
+# Non-secret env always set on the container
+env:
+  PORT: "4173"
+  HOST: "0.0.0.0"
+  DATA_DIR: /app/data
+  EXPORTS_DIR: /app/exports
+
+# Optional plain env (AUTH_REQUIRED, OIDC_PROVIDER, OIDC_ISSUER, OIDC_REDIRECT_URI, …)
+extraEnv: {}
+#  AUTH_REQUIRED: "1"
+#  OIDC_PROVIDER: keycloak
+#  OIDC_ISSUER: https://sso.example/realms/main
+#  OIDC_REDIRECT_URI: https://tracker.example.com/api/v1/auth/oidc/callback
+
+# Prefer an externally managed Secret in production (esp. GovCloud).
+existingSecret: ""
+
+# Chart-managed Secret for bootstrapping only. Prefer existingSecret / external secrets.
+secret:
+  create: false
+  # stringData keys match the former deploy/k8s/secret.example.yaml
+  apiToken: ""
+  bootstrapAdminUser: ""
+  bootstrapAdminPassword: ""
+  oidcClientId: ""
+  oidcClientSecret: ""
+
+# Wire secret keys into env (when existingSecret or secret.create is set)
+secretEnv:
+  API_TOKEN: api-token
+  BOOTSTRAP_ADMIN_USER: bootstrap-admin-user
+  BOOTSTRAP_ADMIN_PASSWORD: bootstrap-admin-password
+  OIDC_CLIENT_ID: oidc-client-id
+  OIDC_CLIENT_SECRET: oidc-client-secret
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

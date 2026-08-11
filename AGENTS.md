@@ -7,9 +7,10 @@ product. There is no downstream overlay repository. Implement and test
 application behavior here.
 
 Primary deployment target is a long-lived Node 22.5+ container with a
-persistent volume and exactly one writer — Docker Compose locally, Kubernetes
-(including AWS GovCloud EKS) in production. See `docs/govcloud/` for the
-GovCloud migration runbooks. Do not add Vercel or Neon dependencies.
+persistent volume and exactly one writer — Docker Compose locally
+(`docker/`), Kubernetes via Helm (`helm/sortie/`, including AWS GovCloud
+EKS) in production. See `docs/govcloud/` for the GovCloud migration
+runbooks. Do not add Vercel or Neon dependencies.
 
 OIDC providers in use: Keycloak (GovCloud) and Authelia (homelab). Both are
 already supported in `lib/oidc.js`. Prefer naming the configured provider over

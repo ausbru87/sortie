@@ -136,8 +136,8 @@ test -e .vercel && echo 'STILL PRESENT' || echo removed
 And confirm the image still builds and serves:
 
 ```sh
-docker build -t project-tracker:local .
-docker run --rm -d -p 4173:4173 --name pt-check project-tracker:local
+docker build -f docker/Dockerfile -t sortie:local .
+docker run --rm -d -p 4173:4173 --name pt-check sortie:local
 sleep 3 && curl -fsS http://127.0.0.1:4173/healthz && echo OK
 docker rm -f pt-check
 ```

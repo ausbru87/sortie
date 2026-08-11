@@ -133,7 +133,7 @@ outbound calls at all. The only `http` usage in `server.js` is
 None of `Content-Security-Policy`, `Strict-Transport-Security`,
 `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, or
 `Permissions-Policy` is set anywhere — not in the application, not in
-`deploy/k8s/ingress.yaml`.
+the Helm Ingress (`helm/sortie`, when enabled).
 
 The complete response header set is `Content-Type`, `Content-Length`, and
 `Cache-Control: no-cache` (static only; JSON responses carry no
@@ -383,7 +383,7 @@ process `umask` set at startup.
 project content** — the same controlled data as `data/`, in plaintext.
 
 `EXPORTS_DIR=/app/exports` is **not** backed by a volume in
-`deploy/k8s/deployment.yaml`, so on Kubernetes those files land on the
+the Helm Deployment (`helm/sortie`), so on Kubernetes those files land on the
 container's writable layer — i.e. node ephemeral storage, with no
 `ephemeral-storage` request or limit set. Controlled data on a shared node's
 local disk, outside the encrypted PVC, with no quota.

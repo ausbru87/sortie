@@ -1,15 +1,18 @@
 # Local / single-host deploy. Same image contract as Kubernetes and container
 # serverless: one replica, durable volume on /app/data (JSON + tracker.db).
 #
-#   docker compose up -d --build
+# From the repo root:
+#   docker compose -f docker/docker-compose.yml up -d --build
 #   open http://localhost:4173
 #
-# Optional shared bearer / bootstrap admin / OIDC — set in a .env file or the
-# shell. See deploy/README.md and the root README auth section.
+# Optional shared bearer / bootstrap admin / OIDC — copy docker/.env.example
+# to docker/.env or export vars in the shell. See docker/README.md.
 services:
   tracker:
-    build: .
-    image: project-tracker:local
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: sortie:local
     ports:
       - "${PORT:-4173}:4173"
     environment:
