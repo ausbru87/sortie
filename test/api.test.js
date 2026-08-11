@@ -1035,6 +1035,15 @@ describe('PWA surface', () => {
     const js = (await s.req('GET', '/app.js')).text;
     assert.ok(!js.includes("$('#updated')"), 'no dangling reference to the removed node');
   });
+
+  test('every statically wired element exists in index.html', async () => {
+    const html = (await s.req('GET', '/')).text;
+    const js = (await s.req('GET', '/app.js')).text;
+    const ids = new Set(Array.from(html.matchAll(/\bid=["']([^"']+)/g), (match) => match[1]));
+    const wiredIds = new Set(Array.from(js.matchAll(/\$\(["']#([\w-]+)["']\)/g), (match) => match[1]));
+    const missing = Array.from(wiredIds).filter((id) => !ids.has(id)).sort();
+    assert.deepEqual(missing, [], 'app.js references elements absent from index.html');
+  });
 });
 
 
