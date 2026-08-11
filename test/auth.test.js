@@ -118,12 +118,12 @@ describe('auth crypto + db helpers', () => {
   const access = require('../lib/access');
   let tmp;
 
-  before(() => {
+  before(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-db-'));
-    openDb(tmp);
+    await openDb(tmp);
   });
-  after(() => {
-    closeDb();
+  after(async () => {
+    await closeDb();
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
   });
 
@@ -133,8 +133,8 @@ describe('auth crypto + db helpers', () => {
     assert.equal(auth.verifyPassword('wrong-horse', h), false);
   });
 
-  test('createUser + session round-trip', () => {
-    const u = auth.createUser({
+  test('createUser + session round-trip', async () => {
+    const u = await auth.createUser({
       username: 'alice',
       password: 'password123',
       displayName: 'Alice',
@@ -142,28 +142,28 @@ describe('auth crypto + db helpers', () => {
     });
     assert.equal(u.username, 'alice');
     assert.equal(u.hasPassword, true);
-    const session = auth.createSession(u.id);
-    const resolved = auth.resolveSession(session.token);
+    const session = await auth.createSession(u.id);
+    const resolved = await auth.resolveSession(session.token);
     assert.equal(resolved.id, u.id);
-    auth.revokeSession(session.token);
-    assert.equal(auth.resolveSession(session.token), null);
+    await auth.revokeSession(session.token);
+    assert.equal(await auth.resolveSession(session.token), null);
   });
 
-  test('project membership ranks', () => {
-    const u = auth.createUser({ username: 'bob', password: 'password123', role: 'member' });
-    access.setMember('alpha', u.id, 'viewer');
-    assert.equal(access.canReadProject(u, 'alpha'), true);
-    assert.equal(access.canEditProject(u, 'alpha'), false);
-    access.setMember('alpha', u.id, 'editor');
-    assert.equal(access.canEditProject(u, 'alpha'), true);
-    assert.equal(access.canManageProject(u, 'alpha'), false);
-    access.setMember('alpha', u.id, 'owner');
-    assert.equal(access.canManageProject(u, 'alpha'), true);
+  test('project membership ranks', async () => {
+    const u = await auth.createUser({ username: 'bob', password: 'password123', role: 'member' });
+    await access.setMember('alpha', u.id, 'viewer');
+    assert.equal(await access.canReadProject(u, 'alpha'), true);
+    assert.equal(await access.canEditProject(u, 'alpha'), false);
+    await access.setMember('alpha', u.id, 'editor');
+    assert.equal(await access.canEditProject(u, 'alpha'), true);
+    assert.equal(await access.canManageProject(u, 'alpha'), false);
+    await access.setMember('alpha', u.id, 'owner');
+    assert.equal(await access.canManageProject(u, 'alpha'), true);
   });
 
-  test('instance admin bypasses membership', () => {
-    const admin = auth.createUser({ username: 'rooty', password: 'password123', role: 'admin' });
-    assert.equal(access.canManageProject(admin, 'no-membership'), true);
+  test('instance admin bypasses membership', async () => {
+    const admin = await auth.createUser({ username: 'rooty', password: 'password123', role: 'admin' });
+    assert.equal(await access.canManageProject(admin, 'no-membership'), true);
   });
 });
 
@@ -181,7 +181,7 @@ describe('OIDC helpers with mock IdP', () => {
 
   before(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-oidc-'));
-    openDb(tmp);
+    await openDb(tmp);
     idpPort = await freePort();
     issuedCode = 'good-code';
     idp = http.createServer((req, res) => {
@@ -240,7 +240,7 @@ describe('OIDC helpers with mock IdP', () => {
   });
 
   after(async () => {
-    closeDb();
+    await closeDb();
     await new Promise((r) => idp.close(r));
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
   });

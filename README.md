@@ -237,6 +237,11 @@ works as a service admin for MCP.
 
 ## Deployment
 
+The application runtime and persistence layers are deployment-neutral. Docker
+and Kubernetes use the bundled filesystem/SQLite adapters; other distributions
+can inject persistent adapters without forking application code. See
+[`docs/deployment-adapters.md`](docs/deployment-adapters.md).
+
 One artifact, several runtimes. The app is a long-lived Node 22.5+ process:
 JSON project docs and SQLite auth/ACL state (`tracker.db`) both live under
 `DATA_DIR`. That is the contract for every target below. Full notes, manifests,

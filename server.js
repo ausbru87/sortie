@@ -21,10 +21,11 @@
 // tmp-file + rename, so readers outside the lock never observe a partial file
 // and don't need to take one.
 
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
+const http   = require('http');
+const fs     = require('fs');
+const path   = require('path');
 const crypto = require('crypto');
+const storage = require('./lib/storage');
 
 const { openDb, closeDb } = require('./lib/db');
 const auth = require('./lib/auth');
@@ -40,13 +41,9 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 // Overridable so the test suite can point at a scratch directory instead of the
 // working tree. The defaults are unchanged, so the container's /app/data and
 // /app/exports mounts keep working with no configuration.
-const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
-const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
-const EXPORTS_DIR = process.env.EXPORTS_DIR ? path.resolve(process.env.EXPORTS_DIR) : path.join(ROOT, 'exports');
-const REGISTRY_FILE = path.join(DATA_DIR, 'registry.json');
-const GLOBAL_TAGS_FILE = path.join(DATA_DIR, 'tags.json');
-const PEOPLE_FILE = path.join(DATA_DIR, 'people.json');
-const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const DATA_DIR = storage.DATA_DIR;
+const PROJECTS_DIR = storage.PROJECTS_DIR;
+const EXPORTS_DIR = storage.EXPORTS_DIR;
 const LEGACY_DATA_FILE = path.join(DATA_DIR, 'project.json'); // pre-multi-project, read once
 const OPENAPI_FILE = path.join(ROOT, 'openapi.yaml');
 
@@ -62,9 +59,6 @@ const API_TOKEN = process.env.API_TOKEN || '';
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '';
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES || 1024 * 1024);
 const LOG_REQUESTS = process.env.LOG_REQUESTS !== '0';
-
-// Auth / ACL database. Opened immediately so route handlers can use it.
-openDb(DATA_DIR);
 
 const API_BASE = '/api/v1';
 const VERSION = require('./package.json').version;
@@ -353,7 +347,7 @@ function sanitizeSubtasks(errs, input, data) {
 
 // Build the full task record from a partial patch merged over `existing`.
 // Passing existing=null means "create".
-function buildTask(input, existing, data) {
+async function buildTask(input, existing, data) {
   const errs = new FieldErrors();
   const base = existing || {
     status: 'todo',
@@ -381,9 +375,9 @@ function buildTask(input, existing, data) {
   if (input.owner != null) {
     const raw = optionalString(errs, input, 'owner', { max: 200 });
     if (raw !== undefined) {
-      const c = canonicalOwner(raw);
+      const c = await canonicalOwner(raw);
       if (c.unknown) {
-        const roster = loadPeople().map((p) => p.name);
+        const roster = (await loadPeople()).map((p) => p.name);
         errs.add('owner', 'unknown assignee' + (c.unknown.length > 1 ? 's' : '') + ': ' +
           c.unknown.map((x) => '"' + x + '"').join(', ') +
           '. Known: ' + (roster.join(', ') || '(none registered)') +
@@ -426,7 +420,7 @@ function buildTask(input, existing, data) {
     }
     // Closed vocabulary. An unknown tag is almost always a typo or a
     // near-duplicate of one that exists, so say which one it probably is.
-    const vocab = vocabularyFor(data);
+    const vocab = await vocabularyFor(data);
     for (const tag of tags) {
       if (vocab.has(tagKey(tag))) continue;
       const hint = suggestTag(tag, vocab);
@@ -650,7 +644,9 @@ function renderRisksCsv(data) {
 }
 
 // Regenerate the human-readable, migration-friendly export files for one project.
+// On the postgres backend this is a no-op: there is no writable local disk.
 function writeExportsFor(slug, data) {
+  if (storage.BACKEND !== 'fs') return;
   const dir = path.join(EXPORTS_DIR, slug);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'TRACKER.md'), renderTrackerMd(data));
@@ -662,13 +658,10 @@ function writeExportsFor(slug, data) {
 // Storage
 // ---------------------------------------------------------------------------
 
-function ensureDirs() {
-  fs.mkdirSync(PROJECTS_DIR, { recursive: true });
-  fs.mkdirSync(EXPORTS_DIR, { recursive: true });
-}
+// writeFileAtomic is used by writeExportsFor (fs-only derived files).
+// All primary document storage goes through lib/storage.
 
-// Atomic replace: write a sibling tmp file then rename over the target. Readers
-// therefore never see a torn file and can read without taking a lock.
+// Atomic write used only for derived export files (fs backend).
 function writeFileAtomic(file, contents) {
   const tmp = file + '.' + process.pid + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
   fs.writeFileSync(tmp, contents);
@@ -685,10 +678,6 @@ function assertSlug(slug) {
     throw badRequest('invalid_slug', 'slug must match ' + SLUG_RE.source);
   }
   return slug;
-}
-
-function projectFile(slug) {
-  return path.join(PROJECTS_DIR, assertSlug(slug) + '.json');
 }
 
 // --- tag vocabulary --------------------------------------------------------
@@ -725,28 +714,27 @@ function tagMatches(tag, filter) {
   return a === f;
 }
 
-function loadGlobalTags() {
-  if (!fs.existsSync(GLOBAL_TAGS_FILE)) return [];
-  let raw;
-  try {
-    raw = JSON.parse(fs.readFileSync(GLOBAL_TAGS_FILE, 'utf8'));
-  } catch (e) {
+async function loadGlobalTags() {
+  let result;
+  try { result = await storage.getDoc('tags'); } catch (e) {
     throw new ApiError(500, 'tags_corrupt', 'data/tags.json is not valid JSON: ' + e.message);
   }
+  if (!result) return [];
+  const raw = result.doc;
   const list = Array.isArray(raw) ? raw : (Array.isArray(raw.tags) ? raw.tags : []);
   return list
     .map((t) => (typeof t === 'string' ? { name: t } : t))
     .filter((t) => t && typeof t.name === 'string');
 }
 
-function saveGlobalTags(list) {
-  writeFileAtomic(GLOBAL_TAGS_FILE, JSON.stringify({ tags: list }, null, 2) + '\n');
+async function saveGlobalTags(list) {
+  await storage.putDoc('tags', { tags: list });
 }
 
 /** Every tag a task in this project may use, deduped, with its scope. */
-function vocabularyFor(projectData) {
+async function vocabularyFor(projectData) {
   const out = new Map();
-  for (const t of loadGlobalTags()) out.set(tagKey(t.name), { ...t, scope: 'global' });
+  for (const t of await loadGlobalTags()) out.set(tagKey(t.name), { ...t, scope: 'global' });
   for (const t of projectData.tags || []) {
     // A project tag with the same name as a global one is not an error; the
     // union is what matters, and the global definition wins for provenance.
@@ -782,21 +770,17 @@ function suggestTag(name, vocab) {
   return best;
 }
 
-function loadPeople() {
-  if (!fs.existsSync(PEOPLE_FILE)) return [];
-  let raw;
-  try {
-    raw = JSON.parse(fs.readFileSync(PEOPLE_FILE, 'utf8'));
-  } catch (e) {
-    throw new ApiError(500, 'people_corrupt', 'data/people.json is not valid JSON: ' + e.message);
-  }
+async function loadPeople() {
+  const result = await storage.getDoc('people');
+  if (!result) return [];
+  const raw = result.doc;
   const list = Array.isArray(raw) ? raw : (Array.isArray(raw.people) ? raw.people : []);
   return list.map((x) => (typeof x === 'string' ? { name: x } : x))
              .filter((x) => x && typeof x.name === 'string');
 }
 
-function savePeople(list) {
-  writeFileAtomic(PEOPLE_FILE, JSON.stringify({ people: list }, null, 2) + '\n');
+async function savePeople(list) {
+  await storage.putDoc('people', { people: list });
 }
 
 const personKey = (n) => String(n).trim().toLowerCase();
@@ -814,10 +798,10 @@ function splitOwner(value) {
  * Returns { value } or { unknown: [...] }. Sorting is what collapses
  * "SOSi + Austen" and "Austen + SOSi" into one stored value.
  */
-function canonicalOwner(value) {
+async function canonicalOwner(value) {
   const parts = splitOwner(value);
   if (!parts.length) return { value: '' };
-  const known = new Map(loadPeople().map((p) => [personKey(p.name), p.name]));
+  const known = new Map((await loadPeople()).map((p) => [personKey(p.name), p.name]));
   const unknown = [];
   const seen = new Set();
   const out = [];
@@ -849,11 +833,11 @@ function defaultSettings() {
   return { accent: DEFAULT_ACCENT, classification: { enabled: false, level: 'unclassified', caveat: '' } };
 }
 
-function loadSettings() {
+async function loadSettings() {
   const out = defaultSettings();
-  if (!fs.existsSync(SETTINGS_FILE)) return out;
-  let raw;
-  try { raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch { return out; }
+  const result = await storage.getDoc('settings');
+  if (!result) return out;
+  const raw = result.doc;
   if (!raw || typeof raw !== 'object') return out;
   if (typeof raw.accent === 'string' && COLOR_RE.test(raw.accent)) out.accent = raw.accent.toLowerCase();
   const c = raw.classification;
@@ -865,8 +849,8 @@ function loadSettings() {
   return out;
 }
 
-function saveSettings(settings) {
-  writeFileAtomic(SETTINGS_FILE, JSON.stringify(settings, null, 2) + '\n');
+async function saveSettings(settings) {
+  await storage.putDoc('settings', settings);
 }
 
 /** The banner as it should read: the label, plus any caveat after "//". */
@@ -879,8 +863,8 @@ function classificationBanner(c) {
   };
 }
 
-function settingsPayload() {
-  const settings = loadSettings();
+async function settingsPayload() {
+  const settings = await loadSettings();
   return {
     settings,
     resolved: { accent: settings.accent, classification: classificationBanner(settings.classification) },
@@ -891,14 +875,14 @@ function settingsPayload() {
 
 // GET /api/v1/settings
 async function getSettings(req, res) {
-  sendJson(res, 200, settingsPayload());
+  sendJson(res, 200, await settingsPayload());
 }
 
 // PATCH /api/v1/settings
 async function updateSettings(req, res) {
   const body = await readBody(req);
   const errs = new FieldErrors();
-  const next = loadSettings();
+  const next = await loadSettings();
 
   if (body.accent !== undefined) {
     const v = String(body.accent == null ? '' : body.accent).trim();
@@ -934,23 +918,18 @@ async function updateSettings(req, res) {
   }
   errs.throwIfAny();
 
-  await withLock('::settings', async () => { saveSettings(next); });
-  sendJson(res, 200, settingsPayload());
+  await withLock('::settings', async () => { await saveSettings(next); });
+  sendJson(res, 200, await settingsPayload());
 }
 
-function loadRegistry() {
-  if (!fs.existsSync(REGISTRY_FILE)) return [];
-  let raw;
-  try {
-    raw = JSON.parse(fs.readFileSync(REGISTRY_FILE, 'utf8'));
-  } catch (e) {
-    throw new ApiError(500, 'registry_corrupt', 'data/registry.json is not valid JSON: ' + e.message);
-  }
-  return Array.isArray(raw) ? raw : [];
+async function loadRegistry() {
+  const result = await storage.getDoc('registry');
+  if (!result) return [];
+  return Array.isArray(result.doc) ? result.doc : [];
 }
 
-function saveRegistry(list) {
-  writeFileAtomic(REGISTRY_FILE, JSON.stringify(list, null, 2) + '\n');
+async function saveRegistry(list) {
+  await storage.putDoc('registry', list);
 }
 
 // Highest numeric suffix across a collection, used to seed the id counters for
@@ -1024,23 +1003,27 @@ function allocateId(data, kind) {
   return ID_PREFIX[kind] + data.meta.seq[kind];
 }
 
-function loadProject(slug) {
-  let raw;
+async function loadProject(slug) {
+  assertSlug(slug);
+  let result;
   try {
-    raw = fs.readFileSync(projectFile(slug), 'utf8');
+    result = await storage.getDoc('project:' + slug);
   } catch (e) {
+    throw new ApiError(500, 'project_data_corrupt', 'project "' + slug + '" data file is not valid JSON: ' + e.message);
+  }
+  if (!result) {
     throw new ApiError(500, 'project_data_missing', 'project "' + slug + '" is in the registry but its data file is unreadable');
   }
   try {
-    return normalizeProjectData(JSON.parse(raw));
+    return normalizeProjectData(result.doc);
   } catch (e) {
     throw new ApiError(500, 'project_data_corrupt', 'project "' + slug + '" data file is not valid JSON: ' + e.message);
   }
 }
 
-function persistProject(slug, data) {
+async function persistProject(slug, data) {
   data.meta.updatedAt = new Date().toISOString();
-  writeFileAtomic(projectFile(slug), JSON.stringify(data, null, 2) + '\n');
+  await storage.putDoc('project:' + slug, data);
   // Exports are derived. A failure here must not fail the mutation that already
   // committed, but it must be visible rather than silently swallowed.
   try {
@@ -1080,18 +1063,18 @@ const withRegistry = (fn) => withLock('::registry', fn);
 // is persisted only if `fn` asks for it via ctx.save().
 function withProject(slug, fn) {
   return withLock('project:' + assertSlug(slug), async () => {
-    const data = loadProject(slug);
+    const data = await loadProject(slug);
     let dirty = false;
     const ctx = { data, save: () => { dirty = true; } };
     const out = await fn(ctx);
-    if (dirty) persistProject(slug, data);
+    if (dirty) await persistProject(slug, data);
     return out;
   });
 }
 
-function projectStats(slug) {
+async function projectStats(slug) {
   try {
-    const data = loadProject(slug);
+    const data = await loadProject(slug);
     const tasks = data.tasks;
     return {
       total: tasks.length,
@@ -1104,9 +1087,9 @@ function projectStats(slug) {
   }
 }
 
-function requireProject(slug) {
+async function requireProject(slug) {
   assertSlug(slug);
-  const registry = loadRegistry();
+  const registry = await loadRegistry();
   const entry = registry.find((p) => p.slug === slug);
   if (!entry) throw notFound('no such project: ' + slug);
   return entry;
@@ -1137,12 +1120,13 @@ const UNIVERSAL_TAG_SEED = [
 // Project tags are seeded by normalizeProjectData from the tags each project
 // already uses; this promotes the universal ones out of project scope so they
 // are not duplicated, and persists the result.
-function seedPeopleIfNeeded() {
-  if (fs.existsSync(PEOPLE_FILE)) return;
+async function seedPeopleIfNeeded() {
+  const existingPeople = await storage.getDoc('people');
+  if (existingPeople) return;
   const seen = new Map();
-  for (const entry of loadRegistry()) {
+  for (const entry of await loadRegistry()) {
     let data;
-    try { data = loadProject(entry.slug); } catch (e) { continue; }
+    try { data = await loadProject(entry.slug); } catch (e) { continue; }
     for (const t of data.tasks) {
       for (const part of splitOwner(t.owner)) {
         // "Austen + SOSi" seeds two people, not one compound entry.
@@ -1151,35 +1135,36 @@ function seedPeopleIfNeeded() {
     }
   }
   const people = Array.from(seen.values()).sort((a, b) => a.localeCompare(b)).map((name) => ({ name }));
-  savePeople(people);
+  await savePeople(people);
 
   // Re-canonicalise every stored owner so the two spellings of a pair collapse.
   let fixed = 0;
-  for (const entry of loadRegistry()) {
+  for (const entry of await loadRegistry()) {
     let data;
-    try { data = loadProject(entry.slug); } catch (e) { continue; }
+    try { data = await loadProject(entry.slug); } catch (e) { continue; }
     let dirty = false;
     for (const t of data.tasks) {
-      const c = canonicalOwner(t.owner);
+      const c = await canonicalOwner(t.owner);
       if (!c.unknown && c.value !== (t.owner || '')) { t.owner = c.value; dirty = true; fixed += 1; }
     }
-    if (dirty) persistProject(entry.slug, data);
+    if (dirty) await persistProject(entry.slug, data);
   }
   console.log('[people] seeded ' + people.length + ' from existing owners (' +
     people.map((p) => p.name).join(', ') + '); ' + fixed + ' owner value(s) canonicalised');
 }
 
-function seedTagRegistriesIfNeeded() {
-  if (fs.existsSync(GLOBAL_TAGS_FILE)) return;
+async function seedTagRegistriesIfNeeded() {
+  const existingTags = await storage.getDoc('tags');
+  if (existingTags) return;
   const globals = UNIVERSAL_TAG_SEED.map(([name, description]) => ({ name, description }));
-  saveGlobalTags(globals);
+  await saveGlobalTags(globals);
   const globalKeys = new Set(globals.map((t) => tagKey(t.name)));
   let promoted = 0;
   let seeded = 0;
-  for (const entry of loadRegistry()) {
+  for (const entry of await loadRegistry()) {
     let data;
     try {
-      data = loadProject(entry.slug);   // normalize seeds .tags from usage
+      data = await loadProject(entry.slug);   // normalize seeds .tags from usage
     } catch (e) {
       console.error('[tags] skipped ' + entry.slug + ': ' + e.message);
       continue;
@@ -1188,7 +1173,7 @@ function seedTagRegistriesIfNeeded() {
     data.tags = data.tags.filter((t) => !globalKeys.has(tagKey(t.name)));
     promoted += before - data.tags.length;
     seeded += data.tags.length;
-    persistProject(entry.slug, data);
+    await persistProject(entry.slug, data);
   }
   console.log('[tags] seeded ' + globals.length + ' universal tags; ' +
     seeded + ' project-scoped across all projects (' + promoted + ' promoted to universal)');
@@ -1196,16 +1181,17 @@ function seedTagRegistriesIfNeeded() {
 
 // One-time migration: fold a pre-existing single-project data/project.json
 // into the multi-project layout.
-function migrateLegacyIfNeeded() {
-  ensureDirs();
-  if (fs.existsSync(REGISTRY_FILE)) return;
+async function migrateLegacyIfNeeded() {
+  await storage.ensureReady();
+  const registryExists = await storage.getDoc('registry');
+  if (registryExists) return;
   const registry = [];
-  if (fs.existsSync(LEGACY_DATA_FILE)) {
+  if (storage.BACKEND === 'fs' && fs.existsSync(LEGACY_DATA_FILE)) {
     try {
       const raw = normalizeProjectData(JSON.parse(fs.readFileSync(LEGACY_DATA_FILE, 'utf8')));
       const title = raw.meta.title || 'Project';
       const slug = slugify(title);
-      writeFileAtomic(projectFile(slug), JSON.stringify(raw, null, 2) + '\n');
+      await storage.putDoc('project:' + slug, raw);
       registry.push({ slug, name: title, color: DEFAULT_COLOR, createdAt: new Date().toISOString(), archived: false });
       writeExportsFor(slug, raw);
       console.log('[migrate] folded legacy data/project.json into project "' + slug + '"');
@@ -1213,7 +1199,7 @@ function migrateLegacyIfNeeded() {
       console.error('[migrate] legacy migration failed: ' + e.message);
     }
   }
-  saveRegistry(registry);
+  await saveRegistry(registry);
 }
 
 // ---------------------------------------------------------------------------
@@ -1304,27 +1290,27 @@ const authLayer = createAuthLayer({
   ApiError,
   readBody,
   sendJson,
-  getProjectSlugs: () => loadRegistry().map((p) => p.slug),
+  getProjectSlugs: async () => (await loadRegistry()).map((p) => p.slug),
 });
 
-function checkAuth(req, pathname) {
+async function checkAuth(req, pathname) {
   const rel = (pathname || '').slice(API_BASE.length) || '/';
   const pathOnly = rel.split('?')[0];
   if (authLayer.isPublicAuthPath(pathOnly)) {
     // Login/setup/meta must work without a credential. Still attach a user
     // when a valid bearer is present so /meta can reflect the caller later.
     try {
-      authLayer.resolveAuth(req, { apiToken: API_TOKEN });
+      await authLayer.resolveAuth(req, { apiToken: API_TOKEN });
     } catch (_) {
       req.user = null;
     }
     return;
   }
-  authLayer.resolveAuth(req, { apiToken: API_TOKEN });
+  await authLayer.resolveAuth(req, { apiToken: API_TOKEN });
 }
 
-function requireProjectAccess(req, slug, minRole) {
-  authLayer.requireProjectAccess(req, slug, minRole);
+async function requireProjectAccess(req, slug, minRole) {
+  await authLayer.requireProjectAccess(req, slug, minRole);
 }
 
 function corsHeaders() {
@@ -1395,14 +1381,14 @@ function serveStatic(req, res) {
 // "Unarchive" button -- filtering them out by default would make an archived
 // project unreachable from the UI.
 async function listProjects(req, res) {
-  const registry = loadRegistry();
+  const registry = await loadRegistry();
   const archived = getQuery(req).get('archived');
   let visible = registry
     .filter((p) => archived == null || archived === '' || String(Boolean(p.archived)) === archived);
-  if (authLayer.enforceMembership()) {
-    visible = access.filterProjectsForUser(req.user, visible);
+  if (await authLayer.enforceMembership()) {
+    visible = await access.filterProjectsForUser(req.user, visible);
   }
-  const out = visible.map((p) => Object.assign({}, p, projectStats(p.slug)));
+  const out = await Promise.all(visible.map(async (p) => Object.assign({}, p, await projectStats(p.slug))));
   sendJson(res, 200, { projects: out });
 }
 
@@ -1427,7 +1413,7 @@ async function createProject(req, res) {
   errs.throwIfAny();
 
   const entry = await withRegistry(async () => {
-    const registry = loadRegistry();
+    const registry = await loadRegistry();
     if (cloneFrom && !registry.some((p) => p.slug === cloneFrom)) {
       throw badRequest('clone_source_missing', 'no such project to clone from: ' + cloneFrom);
     }
@@ -1445,14 +1431,14 @@ async function createProject(req, res) {
       risks: [],
     });
     if (cloneFrom) {
-      const source = loadProject(cloneFrom);
+      const source = await loadProject(cloneFrom);
       data.workstreams = JSON.parse(JSON.stringify(source.workstreams));
       data.milestones = JSON.parse(JSON.stringify(source.milestones));
       data.meta.seq.workstream = maxIdSuffix(data.workstreams);
       data.meta.seq.milestone = maxIdSuffix(data.milestones);
     }
     data.meta.updatedAt = new Date().toISOString();
-    writeFileAtomic(projectFile(slug), JSON.stringify(data, null, 2) + '\n');
+    await storage.putDoc('project:' + slug, data);
     try {
       writeExportsFor(slug, data);
     } catch (e) {
@@ -1467,31 +1453,31 @@ async function createProject(req, res) {
       archived: false,
     };
     registry.push(created);
-    saveRegistry(registry);
+    await saveRegistry(registry);
     return created;
   });
 
   // Creator becomes project owner when multi-user ACLs are in play.
   if (req.user && !req.user.isServiceToken) {
-    access.setMember(entry.slug, req.user.id, 'owner');
+    await access.setMember(entry.slug, req.user.id, 'owner');
   }
 
-  sendJson(res, 201, Object.assign({}, entry, projectStats(entry.slug)), {
+  sendJson(res, 201, Object.assign({}, entry, await projectStats(entry.slug)), {
     Location: API_BASE + '/projects/' + entry.slug,
   });
 }
 
 // GET /api/v1/projects/:slug
 async function getProject(req, res, { slug }) {
-  requireProjectAccess(req, slug, 'viewer');
-  const entry = requireProject(slug);
-  sendJson(res, 200, Object.assign({}, entry, projectStats(slug)));
+  await requireProjectAccess(req, slug, 'viewer');
+  const entry = await requireProject(slug);
+  sendJson(res, 200, Object.assign({}, entry, await projectStats(slug)));
 }
 
 // PATCH /api/v1/projects/:slug
 async function updateProject(req, res, { slug }) {
-  requireProjectAccess(req, slug, 'owner');
-  requireProject(slug);
+  await requireProjectAccess(req, slug, 'owner');
+  await requireProject(slug);
   const body = await readBody(req);
   const errs = new FieldErrors();
   const name = optionalString(errs, body, 'name', { max: 300 });
@@ -1505,13 +1491,13 @@ async function updateProject(req, res, { slug }) {
   errs.throwIfAny();
 
   const entry = await withRegistry(async () => {
-    const registry = loadRegistry();
+    const registry = await loadRegistry();
     const idx = registry.findIndex((p) => p.slug === slug);
     if (idx === -1) throw notFound('no such project: ' + slug);
     if (name) registry[idx].name = name;
     if (body.color != null) registry[idx].color = String(body.color);
     if (body.archived != null) registry[idx].archived = !!body.archived;
-    saveRegistry(registry);
+    await saveRegistry(registry);
     return registry[idx];
   });
 
@@ -1524,35 +1510,36 @@ async function updateProject(req, res, { slug }) {
       }
     });
   }
-  sendJson(res, 200, Object.assign({}, entry, projectStats(slug)));
+  sendJson(res, 200, Object.assign({}, entry, await projectStats(slug)));
 }
 
 // DELETE /api/v1/projects/:slug
 async function deleteProject(req, res, { slug }) {
-  requireProjectAccess(req, slug, 'owner');
-  requireProject(slug);
+  await requireProjectAccess(req, slug, 'owner');
+  await requireProject(slug);
   await withRegistry(async () => {
-    const registry = loadRegistry();
+    const registry = await loadRegistry();
     const idx = registry.findIndex((p) => p.slug === slug);
     if (idx === -1) throw notFound('no such project: ' + slug);
     registry.splice(idx, 1);
-    saveRegistry(registry);
-    // Take the project lock so an in-flight mutation can't recreate the file
-    // after we remove it.
-    await withLock('project:' + slug, () => {
-      try { fs.unlinkSync(projectFile(slug)); } catch (e) { /* already gone */ }
-      try { fs.rmSync(path.join(EXPORTS_DIR, slug), { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    await saveRegistry(registry);
+    // Take the project lock so an in-flight mutation can't delete while another write is active.
+    await withLock('project:' + slug, async () => {
+      await storage.delDoc('project:' + slug);
+      if (storage.BACKEND === 'fs') {
+        try { fs.rmSync(path.join(EXPORTS_DIR, slug), { recursive: true, force: true }); } catch (e) { /* ignore */ }
+      }
     });
   });
-  access.deleteProjectMembers(slug);
+  await access.deleteProjectMembers(slug);
   res.writeHead(204);
   res.end();
 }
 
 // GET /api/v1/projects/:slug/state
 async function getState(req, res, { slug }) {
-  requireProject(slug);
-  const data = loadProject(slug);
+  await requireProject(slug);
+  const data = await loadProject(slug);
   sendJson(res, 200, data, { ETag: etagFor(data) });
 }
 
@@ -1570,9 +1557,9 @@ function getQuery(req) {
 
 // GET /api/v1/projects/:slug/<collection>
 async function listItems(req, res, { slug, collection }) {
-  requireProject(slug);
+  await requireProject(slug);
   const spec = COLLECTIONS[collection];
-  const data = loadProject(slug);
+  const data = await loadProject(slug);
   let items = data[spec.key];
 
   if (collection === 'tasks') {
@@ -1612,9 +1599,9 @@ async function listItems(req, res, { slug, collection }) {
 
 // GET /api/v1/projects/:slug/<collection>/:id
 async function getItem(req, res, { slug, collection, id }) {
-  requireProject(slug);
+  await requireProject(slug);
   const spec = COLLECTIONS[collection];
-  const data = loadProject(slug);
+  const data = await loadProject(slug);
   const item = data[spec.key].find((x) => x.id === id);
   if (!item) throw notFound('no such ' + spec.label + ': ' + id);
   sendJson(res, 200, item, { ETag: etagFor(data) });
@@ -1622,12 +1609,12 @@ async function getItem(req, res, { slug, collection, id }) {
 
 // POST /api/v1/projects/:slug/<collection>
 async function createItem(req, res, { slug, collection }) {
-  requireProject(slug);
+  await requireProject(slug);
   const spec = COLLECTIONS[collection];
   const body = await readBody(req);
-  const item = await withProject(slug, ({ data, save }) => {
+  const item = await withProject(slug, async ({ data, save }) => {
     checkIfMatch(req, data);
-    const built = spec.build(body, null, data);
+    const built = await spec.build(body, null, data);
     built.id = allocateId(data, spec.kind);
     data[spec.key].push(built);
     save();
@@ -1640,14 +1627,14 @@ async function createItem(req, res, { slug, collection }) {
 
 // PATCH /api/v1/projects/:slug/<collection>/:id
 async function updateItem(req, res, { slug, collection, id }) {
-  requireProject(slug);
+  await requireProject(slug);
   const spec = COLLECTIONS[collection];
   const body = await readBody(req);
-  const item = await withProject(slug, ({ data, save }) => {
+  const item = await withProject(slug, async ({ data, save }) => {
     checkIfMatch(req, data);
     const idx = data[spec.key].findIndex((x) => x.id === id);
     if (idx === -1) throw notFound('no such ' + spec.label + ': ' + id);
-    const built = spec.build(body, data[spec.key][idx], data);
+    const built = await spec.build(body, data[spec.key][idx], data);
     built.id = id; // ids are server-owned and never patchable
     data[spec.key][idx] = built;
     save();
@@ -1658,7 +1645,7 @@ async function updateItem(req, res, { slug, collection, id }) {
 
 // DELETE /api/v1/projects/:slug/<collection>/:id
 async function deleteItem(req, res, { slug, collection, id }) {
-  requireProject(slug);
+  await requireProject(slug);
   const spec = COLLECTIONS[collection];
   const force = getQuery(req).get('force') === 'true';
   let cleared = [];
@@ -1698,11 +1685,11 @@ function validateTagName(errs, name) {
 }
 
 /** How many tasks use each tag, across one project or all of them. */
-function tagUsage(slugs) {
+async function tagUsage(slugs) {
   const counts = new Map();
   for (const slug of slugs) {
     let data;
-    try { data = loadProject(slug); } catch (e) { continue; }
+    try { data = await loadProject(slug); } catch (e) { continue; }
     for (const t of data.tasks) {
       for (const tag of t.tags) {
         const k = tagKey(tag);
@@ -1715,9 +1702,9 @@ function tagUsage(slugs) {
 
 // GET /api/v1/tags — the global vocabulary, with usage across every project.
 async function listGlobalTags(req, res) {
-  const slugs = loadRegistry().map((p) => p.slug);
-  const uses = tagUsage(slugs);
-  const tags = loadGlobalTags()
+  const slugs = (await loadRegistry()).map((p) => p.slug);
+  const uses = await tagUsage(slugs);
+  const tags = (await loadGlobalTags())
     .map((t) => ({ ...t, scope: 'global', namespace: tagNamespace(t.name), uses: uses.get(tagKey(t.name)) || 0 }))
     .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
   sendJson(res, 200, { tags, total: tags.length });
@@ -1732,14 +1719,14 @@ async function createGlobalTag(req, res) {
   errs.throwIfAny();
 
   const tag = await withLock('::tags', async () => {
-    const list = loadGlobalTags();
+    const list = await loadGlobalTags();
     if (list.some((t) => tagKey(t.name) === tagKey(name))) {
       throw new ApiError(409, 'tag_exists', 'a global tag named "' + name + '" already exists');
     }
     const created = description ? { name, description } : { name };
     list.push(created);
     list.sort((a, b) => a.name.localeCompare(b.name));
-    saveGlobalTags(list);
+    await saveGlobalTags(list);
     return created;
   });
   sendJson(res, 201, Object.assign({ scope: 'global', uses: 0 }, tag),
@@ -1747,14 +1734,14 @@ async function createGlobalTag(req, res) {
 }
 
 /** Strip a tag from every task in `slug`. Returns how many tasks changed. */
-function untagProject(slug, name) {
-  const data = loadProject(slug);
+async function untagProject(slug, name) {
+  const data = await loadProject(slug);
   let n = 0;
   for (const t of data.tasks) {
     const next = t.tags.filter((x) => tagKey(x) !== tagKey(name));
     if (next.length !== t.tags.length) { t.tags = next; n += 1; }
   }
-  if (n) persistProject(slug, data);
+  if (n) await persistProject(slug, data);
   return n;
 }
 
@@ -1767,7 +1754,7 @@ function untagProject(slug, name) {
 async function deleteGlobalTag(req, res, { name }) {
   const force = getQuery(req).get('force') === 'true';
   const out = await withLock('::tags', async () => {
-    const list = loadGlobalTags();
+    const list = await loadGlobalTags();
     const idx = list.findIndex((t) => tagKey(t.name) === tagKey(name));
     if (idx === -1) throw notFound('no such global tag: ' + name);
 
@@ -1775,9 +1762,9 @@ async function deleteGlobalTag(req, res, { name }) {
     // blocker nor something to strip.
     const affected = [];
     const users = [];
-    for (const p of loadRegistry()) {
+    for (const p of await loadRegistry()) {
       let data;
-      try { data = loadProject(p.slug); } catch (e) { continue; }
+      try { data = await loadProject(p.slug); } catch (e) { continue; }
       if ((data.tags || []).some((t) => tagKey(t.name) === tagKey(name))) continue;
       const hits = data.tasks.filter((t) => t.tags.some((x) => tagKey(x) === tagKey(name)));
       if (hits.length) affected.push(p.slug);
@@ -1789,9 +1776,9 @@ async function deleteGlobalTag(req, res, { name }) {
         (users.length > 10 ? ', …' : '') + '. Re-send with ?force=true to remove it from them and delete it.');
     }
     let untagged = 0;
-    for (const slug of affected) untagged += untagProject(slug, name);
+    for (const slug of affected) untagged += await untagProject(slug, name);
     list.splice(idx, 1);
-    saveGlobalTags(list);
+    await saveGlobalTags(list);
     return { deleted: name, scope: 'global', untagged, projects: affected };
   });
   if (!force) { res.writeHead(204); return res.end(); }
@@ -1803,10 +1790,10 @@ async function deleteGlobalTag(req, res, { name }) {
 function withTwoProjects(a, b, fn) {
   const [first, second] = [assertSlug(a), assertSlug(b)].sort();
   return withLock('project:' + first, () => withLock('project:' + second, async () => {
-    const data = { [a]: loadProject(a), [b]: loadProject(b) };
+    const data = { [a]: await loadProject(a), [b]: await loadProject(b) };
     const dirty = new Set();
     const out = await fn({ data, save: (slug) => dirty.add(slug) });
-    for (const slug of dirty) persistProject(slug, data[slug]);
+    for (const slug of dirty) await persistProject(slug, data[slug]);
     return out;
   }));
 }
@@ -1822,7 +1809,7 @@ function withTwoProjects(a, b, fn) {
 // Everything that could not be carried is reported back rather than dropped
 // silently, so the caller can see what the transfer cost.
 async function transferTask(req, res, { slug, id }) {
-  requireProject(slug);
+  await requireProject(slug);
   const body = await readBody(req);
   const errs = new FieldErrors();
   const mode = optionalEnum(errs, body, 'mode', ['move', 'copy']) || 'move';
@@ -1831,9 +1818,9 @@ async function transferTask(req, res, { slug, id }) {
   if (body.target != null && !SLUG_RE.test(target)) errs.add('target', 'must be a valid project slug');
   errs.throwIfAny();
   if (target === slug) throw badRequest('same_project', 'the target project is the source project');
-  requireProject(target);
+  await requireProject(target);
 
-  const result = await withTwoProjects(slug, target, ({ data, save }) => {
+  const result = await withTwoProjects(slug, target, async ({ data, save }) => {
     const src = data[slug];
     const dst = data[target];
     checkIfMatch(req, src);
@@ -1864,7 +1851,7 @@ async function transferTask(req, res, { slug, id }) {
     }
 
     // Tags are a closed vocabulary per project; keep only what the target knows.
-    const vocab = vocabularyFor(dst);
+    const vocab = await vocabularyFor(dst);
     const keep = [];
     for (const tag of copy.tags || []) {
       if (vocab.has(tagKey(tag))) keep.push(tag);
@@ -1896,11 +1883,11 @@ async function transferTask(req, res, { slug, id }) {
  * Merging can only ever reduce a task's tag count, so the 4-tag cap cannot be
  * violated by this operation.
  */
-function retagAcross(slugs, from, to) {
+async function retagAcross(slugs, from, to) {
   const touched = {};
   for (const slug of slugs) {
     let data;
-    try { data = loadProject(slug); } catch (e) { continue; }
+    try { data = await loadProject(slug); } catch (e) { continue; }
     let n = 0;
     for (const t of data.tasks) {
       if (!t.tags.some((x) => tagKey(x) === tagKey(from))) continue;
@@ -1923,7 +1910,7 @@ function retagAcross(slugs, from, to) {
       data.tags = data.tags.map((x) => (tagKey(x.name) === tagKey(from) ? { ...x, name: to } : x));
     }
     if (n || data.tags.length !== before) {
-      persistProject(slug, data);
+      await persistProject(slug, data);
       touched[slug] = n;
     }
   }
@@ -1946,17 +1933,17 @@ async function updateGlobalTag(req, res, { name }) {
   // save would fail validation.
   if (scope === 'project') {
     const target = assertSlug(String(body.slug));
-    requireProject(target);
+    await requireProject(target);
     const demoted = await withLock('::tags', async () => {
-      const globals = loadGlobalTags();
+      const globals = await loadGlobalTags();
       const idx = globals.findIndex((t) => tagKey(t.name) === tagKey(name));
       if (idx === -1) throw notFound('no such global tag: ' + name);
 
       const strays = [];
-      for (const p of loadRegistry()) {
+      for (const p of await loadRegistry()) {
         if (p.slug === target) continue;
         let d;
-        try { d = loadProject(p.slug); } catch (e) { continue; }
+        try { d = await loadProject(p.slug); } catch (e) { continue; }
         for (const t of d.tasks) {
           if (t.tags.some((x) => tagKey(x) === tagKey(name))) strays.push(p.slug + '/' + t.id);
         }
@@ -1969,13 +1956,13 @@ async function updateGlobalTag(req, res, { name }) {
       }
       const entry = globals[idx];
       globals.splice(idx, 1);
-      saveGlobalTags(globals);
+      await saveGlobalTags(globals);
 
-      const d = loadProject(target);
+      const d = await loadProject(target);
       if (!d.tags.some((t) => tagKey(t.name) === tagKey(entry.name))) {
         d.tags.push(description !== undefined ? { ...entry, description } : entry);
         d.tags.sort((a, b) => a.name.localeCompare(b.name));
-        persistProject(target, d);
+        await persistProject(target, d);
       }
       return { name: entry.name, scope: 'project', demotedTo: target };
     });
@@ -1983,7 +1970,7 @@ async function updateGlobalTag(req, res, { name }) {
   }
 
   const out = await withLock('::tags', async () => {
-    const list = loadGlobalTags();
+    const list = await loadGlobalTags();
     const idx = list.findIndex((t) => tagKey(t.name) === tagKey(name));
     if (idx === -1) throw notFound('no such global tag: ' + name);
     if (description !== undefined) list[idx].description = description;
@@ -1995,14 +1982,14 @@ async function updateGlobalTag(req, res, { name }) {
       merged = clash !== -1 && clash !== idx;
       // A global rename has to reach every project's tasks, or they would be
       // left carrying a tag no vocabulary contains.
-      touched = retagAcross(loadRegistry().map((p) => p.slug), name, rename);
+      touched = await retagAcross((await loadRegistry()).map((p) => p.slug), name, rename);
       if (merged) list.splice(idx, 1);
       else list[idx].name = rename;
     } else if (rename) {
       list[idx].name = rename;   // case-only change
     }
     list.sort((a, b) => a.name.localeCompare(b.name));
-    saveGlobalTags(list);
+    await saveGlobalTags(list);
     return { name: rename || list[idx].name, scope: 'global', merged, retagged: touched };
   });
   sendJson(res, 200, out);
@@ -2010,7 +1997,7 @@ async function updateGlobalTag(req, res, { name }) {
 
 // PATCH /api/v1/projects/:slug/tags/:name — same, scoped to one project.
 async function updateProjectTag(req, res, { slug, name }) {
-  requireProject(slug);
+  await requireProject(slug);
   const body = await readBody(req);
   const errs = new FieldErrors();
   const rename = body.name != null ? validateTagName(errs, body.name) : undefined;
@@ -2020,7 +2007,7 @@ async function updateProjectTag(req, res, { slug, name }) {
   const scope = optionalEnum(errs, body, 'scope', ['project', 'global']);
   errs.throwIfAny();
 
-  if (rename && loadGlobalTags().some((t) => tagKey(t.name) === tagKey(rename))) {
+  if (rename && (await loadGlobalTags()).some((t) => tagKey(t.name) === tagKey(rename))) {
     throw new ApiError(409, 'tag_exists',
       '"' + rename + '" is a global tag; merge into it from the global endpoint instead');
   }
@@ -2029,29 +2016,29 @@ async function updateProjectTag(req, res, { slug, name }) {
   // -- the tag simply resolves from the global list instead of this project's.
   if (scope === 'global') {
     const promoted = await withLock('::tags', async () => {
-      const data = loadProject(slug);
+      const data = await loadProject(slug);
       const idx = (data.tags || []).findIndex((t) => tagKey(t.name) === tagKey(name));
       if (idx === -1) throw notFound('no such project tag: ' + name);
       const entry = data.tags[idx];
 
-      const globals = loadGlobalTags();
+      const globals = await loadGlobalTags();
       if (globals.some((t) => tagKey(t.name) === tagKey(entry.name))) {
         throw new ApiError(409, 'tag_exists', '"' + entry.name + '" is already a global tag');
       }
       globals.push(description !== undefined ? { ...entry, description } : entry);
       globals.sort((a, b) => a.name.localeCompare(b.name));
-      saveGlobalTags(globals);
+      await saveGlobalTags(globals);
 
       // Any other project defining the same name locally is now redundant --
       // the union would resolve it globally anyway, so leaving duplicates just
       // creates two places to edit one tag.
       const cleaned = [];
-      for (const p of loadRegistry()) {
+      for (const p of await loadRegistry()) {
         let d;
-        try { d = loadProject(p.slug); } catch (e) { continue; }
+        try { d = await loadProject(p.slug); } catch (e) { continue; }
         const before = d.tags.length;
         d.tags = d.tags.filter((t) => tagKey(t.name) !== tagKey(entry.name));
-        if (d.tags.length !== before) { persistProject(p.slug, d); cleaned.push(p.slug); }
+        if (d.tags.length !== before) { await persistProject(p.slug, d); cleaned.push(p.slug); }
       }
       return { name: entry.name, scope: 'global', promotedFrom: slug, localCopiesRemoved: cleaned };
     });
@@ -2059,10 +2046,10 @@ async function updateProjectTag(req, res, { slug, name }) {
   }
 
   const out = await withLock('::tags', async () => {
-    const data = loadProject(slug);
+    const data = await loadProject(slug);
     const idx = (data.tags || []).findIndex((t) => tagKey(t.name) === tagKey(name));
     if (idx === -1) {
-      const global = loadGlobalTags().some((t) => tagKey(t.name) === tagKey(name));
+      const global = (await loadGlobalTags()).some((t) => tagKey(t.name) === tagKey(name));
       throw notFound(global
         ? 'tag "' + name + '" is global, not project-scoped; use PATCH /api/v1/tags/' + name
         : 'no such project tag: ' + name);
@@ -2072,12 +2059,12 @@ async function updateProjectTag(req, res, { slug, name }) {
     let touched = {};
     if (rename && tagKey(rename) !== tagKey(name)) {
       merged = data.tags.some((t, i) => i !== idx && tagKey(t.name) === tagKey(rename));
-      persistProject(slug, data);
-      touched = retagAcross([slug], name, rename);
+      await persistProject(slug, data);
+      touched = await retagAcross([slug], name, rename);
     } else {
       if (rename) data.tags[idx].name = rename;
       data.tags.sort((a, b) => a.name.localeCompare(b.name));
-      persistProject(slug, data);
+      await persistProject(slug, data);
     }
     return { name: rename || name, scope: 'project', merged, retagged: touched };
   });
@@ -2093,7 +2080,7 @@ async function updateProjectTag(req, res, { slug, name }) {
 // Cancelled tasks are left alone: cancelled is a decision, not an omission, and
 // silently flipping it to done would rewrite history.
 async function completeGroup(req, res, { slug, collection, id }) {
-  requireProject(slug);
+  await requireProject(slug);
   const spec = COLLECTIONS[collection];
   const body = await readBody(req);
   const errs = new FieldErrors();
@@ -2136,10 +2123,10 @@ async function completeGroup(req, res, { slug, collection, id }) {
 // with usage counts. Pre-v1 this returned only the distinct strings in use,
 // which could not tell you what you were allowed to use.
 async function listTags(req, res, { slug }) {
-  requireProject(slug);
-  const data = loadProject(slug);
-  const uses = tagUsage([slug]);
-  const tags = Array.from(vocabularyFor(data).values())
+  await requireProject(slug);
+  const data = await loadProject(slug);
+  const uses = await tagUsage([slug]);
+  const tags = Array.from((await vocabularyFor(data)).values())
     .map((t) => ({ ...t, namespace: tagNamespace(t.name), uses: uses.get(tagKey(t.name)) || 0 }))
     .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
   sendJson(res, 200, {
@@ -2155,16 +2142,16 @@ async function listTags(req, res, { slug }) {
 
 // POST /api/v1/projects/:slug/tags — register a project-scoped tag.
 async function createProjectTag(req, res, { slug }) {
-  requireProject(slug);
+  await requireProject(slug);
   const body = await readBody(req);
   const errs = new FieldErrors();
   const name = validateTagName(errs, body.name);
   const description = optionalString(errs, body, 'description', { max: 500 });
   errs.throwIfAny();
 
-  const tag = await withProject(slug, ({ data, save }) => {
+  const tag = await withProject(slug, async ({ data, save }) => {
     checkIfMatch(req, data);
-    if (vocabularyFor(data).has(tagKey(name))) {
+    if ((await vocabularyFor(data)).has(tagKey(name))) {
       throw new ApiError(409, 'tag_exists', 'tag "' + name + '" is already available to this project');
     }
     const created = description ? { name, description } : { name };
@@ -2180,13 +2167,13 @@ async function createProjectTag(req, res, { slug }) {
 
 // DELETE /api/v1/projects/:slug/tags/:name[?force=true]
 async function deleteProjectTag(req, res, { slug, name }) {
-  requireProject(slug);
+  await requireProject(slug);
   const force = getQuery(req).get('force') === 'true';
-  const out = await withProject(slug, ({ data, save }) => {
+  const out = await withProject(slug, async ({ data, save }) => {
     checkIfMatch(req, data);
     const idx = (data.tags || []).findIndex((t) => tagKey(t.name) === tagKey(name));
     if (idx === -1) {
-      const global = loadGlobalTags().some((t) => tagKey(t.name) === tagKey(name));
+      const global = (await loadGlobalTags()).some((t) => tagKey(t.name) === tagKey(name));
       throw notFound(global
         ? 'tag "' + name + '" is global, not project-scoped; delete it at /api/v1/tags/' + name
         : 'no such project tag: ' + name);
@@ -2208,9 +2195,9 @@ async function deleteProjectTag(req, res, { slug, name }) {
 
 // GET /api/v1/projects/:slug/export?format=markdown|tasks.csv|risks.csv
 async function exportProject(req, res, { slug }) {
-  requireProject(slug);
+  await requireProject(slug);
   const format = getQuery(req).get('format') || 'markdown';
-  const data = loadProject(slug);
+  const data = await loadProject(slug);
   if (format === 'markdown' || format === 'md') {
     return sendText(res, 200, renderTrackerMd(data), 'text/markdown; charset=utf-8');
   }
@@ -2247,9 +2234,9 @@ async function getOverview(req, res) {
 
   const today = todayISO();
   const horizon = addDaysISO(today, horizonDays);
-  let registry = loadRegistry();
-  if (authLayer.enforceMembership()) {
-    registry = access.filterProjectsForUser(req.user, registry);
+  let registry = await loadRegistry();
+  if (await authLayer.enforceMembership()) {
+    registry = await access.filterProjectsForUser(req.user, registry);
   }
 
   const projects = [];
@@ -2268,7 +2255,7 @@ async function getOverview(req, res) {
     if (entry.archived) totals.archived += 1;
     let data;
     try {
-      data = loadProject(entry.slug);
+      data = await loadProject(entry.slug);
     } catch (e) {
       // A corrupt or missing document must not take the whole dashboard down.
       projects.push(Object.assign({}, entry, { unreadable: true, total: 0, done: 0, open: 0, openRisks: 0 }));
@@ -2357,9 +2344,9 @@ async function getOverview(req, res) {
 // GET /api/v1/people — the assignee roster, with how many tasks each holds.
 async function listPeople(req, res) {
   const counts = new Map();
-  for (const p of loadRegistry()) {
+  for (const p of await loadRegistry()) {
     let data;
-    try { data = loadProject(p.slug); } catch (e) { continue; }
+    try { data = await loadProject(p.slug); } catch (e) { continue; }
     for (const t of data.tasks) {
       for (const part of splitOwner(t.owner)) {
         const k = personKey(part);
@@ -2367,7 +2354,7 @@ async function listPeople(req, res) {
       }
     }
   }
-  const people = loadPeople()
+  const people = (await loadPeople())
     .map((x) => ({ ...x, tasks: counts.get(personKey(x.name)) || 0 }))
     .sort((a, b) => b.tasks - a.tasks || a.name.localeCompare(b.name));
   sendJson(res, 200, { people, total: people.length });
@@ -2388,14 +2375,14 @@ async function createPerson(req, res) {
   errs.throwIfAny();
 
   const person = await withLock('::people', async () => {
-    const list = loadPeople();
+    const list = await loadPeople();
     if (list.some((x) => personKey(x.name) === personKey(name))) {
       throw new ApiError(409, 'person_exists', '"' + name + '" is already in the roster');
     }
     const created = description ? { name, description } : { name };
     list.push(created);
     list.sort((a, b) => a.name.localeCompare(b.name));
-    savePeople(list);
+    await savePeople(list);
     return created;
   });
   sendJson(res, 201, Object.assign({ tasks: 0 }, person),
@@ -2409,13 +2396,13 @@ async function createPerson(req, res) {
 async function deletePerson(req, res, { name }) {
   const force = getQuery(req).get('force') === 'true';
   const out = await withLock('::people', async () => {
-    const list = loadPeople();
+    const list = await loadPeople();
     const idx = list.findIndex((x) => personKey(x.name) === personKey(name));
     if (idx === -1) throw notFound('no such person: ' + name);
     const held = [];
-    for (const p of loadRegistry()) {
+    for (const p of await loadRegistry()) {
       let data;
-      try { data = loadProject(p.slug); } catch (e) { continue; }
+      try { data = await loadProject(p.slug); } catch (e) { continue; }
       for (const t of data.tasks) {
         if (splitOwner(t.owner).some((x) => personKey(x) === personKey(name))) held.push(p.slug + '/' + t.id);
       }
@@ -2428,9 +2415,9 @@ async function deletePerson(req, res, { name }) {
     }
     let unassigned = 0;
     if (force) {
-      for (const p of loadRegistry()) {
+      for (const p of await loadRegistry()) {
         let data;
-        try { data = loadProject(p.slug); } catch (e) { continue; }
+        try { data = await loadProject(p.slug); } catch (e) { continue; }
         let dirty = false;
         for (const t of data.tasks) {
           const rest = splitOwner(t.owner).filter((x) => personKey(x) !== personKey(name));
@@ -2439,11 +2426,11 @@ async function deletePerson(req, res, { name }) {
             dirty = true; unassigned += 1;
           }
         }
-        if (dirty) persistProject(p.slug, data);
+        if (dirty) await persistProject(p.slug, data);
       }
     }
     list.splice(idx, 1);
-    savePeople(list);
+    await savePeople(list);
     return { removed: name, unassigned };
   });
   if (!force) { res.writeHead(204); return res.end(); }
@@ -2456,9 +2443,9 @@ async function getMeta(req, res) {
     name: 'project-tracker',
     version: VERSION,
     apiVersion: 'v1',
-    authRequired: authLayer.authRequired(API_TOKEN),
-    multiUser: authLayer.multiUserEnabled(),
-    setupAvailable: auth.countUsers() === 0,
+    authRequired: await authLayer.authRequired(API_TOKEN),
+    multiUser: await authLayer.multiUserEnabled(),
+    setupAvailable: (await auth.countUsers()) === 0,
     taskStatuses: STATUSES,
     taskPriorities: PRIORITIES,
     riskImpacts: RISK_IMPACTS,
@@ -2466,7 +2453,7 @@ async function getMeta(req, res) {
     groupStatuses: GROUP_STATUSES,
     projectRoles: access.PROJECT_ROLES,
     classificationLevels: CLASSIFICATION_LEVELS.map((l) => l.id),
-    people: loadPeople().map((p) => p.name),
+    people: (await loadPeople()).map((p) => p.name),
     limits: { maxBodyBytes: MAX_BODY_BYTES, maxTagsPerTask: MAX_TAGS_PER_TASK },
   });
 }
@@ -2534,22 +2521,22 @@ async function handleApi(req, res, pathname) {
     }
 
     // Project ACL for collection routes (member routes enforce their own).
-    if (params.slug && authLayer.enforceMembership() && !/\/members/.test(rel)) {
+    if (params.slug && await authLayer.enforceMembership() && !/\/members/.test(rel)) {
       let minRole = 'viewer';
       if (req.method !== 'GET') {
         const isProjectMeta = !params.collection && !params.id && !params.name &&
           (req.method === 'PATCH' || req.method === 'DELETE');
         minRole = isProjectMeta ? 'owner' : 'editor';
       }
-      requireProjectAccess(req, params.slug, minRole);
+      await requireProjectAccess(req, params.slug, minRole);
     }
     // Instance-wide vocabulary / appearance: admins only once multi-user is on.
-    if (authLayer.enforceMembership() && req.method !== 'GET' &&
+    if (await authLayer.enforceMembership() && req.method !== 'GET' &&
         /^\/(tags|people|settings)(\/|$)/.test(rel)) {
       authLayer.requireAdmin(req);
     }
     // Creating a project requires a signed-in user in multi-user mode.
-    if (authLayer.enforceMembership() && rel === '/projects' && req.method === 'POST') {
+    if (await authLayer.enforceMembership() && rel === '/projects' && req.method === 'POST') {
       authLayer.requireUser(req);
     }
 
@@ -2562,7 +2549,7 @@ async function handleApi(req, res, pathname) {
 // Server
 // ---------------------------------------------------------------------------
 
-function requestHandler(req, res) {
+async function requestHandler(req, res) {
   const started = process.hrtime.bigint();
   const pathname = (req.url || '/').split('?')[0];
 
@@ -2627,45 +2614,49 @@ function requestHandler(req, res) {
 
   serveStatic(req, res);
 }
-
-const server = http.createServer(requestHandler);
-
 let initialized = false;
 
 /**
- * Initialize application state without binding a network port. Deployment
- * adapters call this once per process before forwarding requests.
+ * Idempotent bootstrap without binding a network port. Deployment adapters
+ * call this once per process before forwarding requests.
  */
 async function init() {
   if (initialized) return;
-  migrateLegacyIfNeeded();
-  seedTagRegistriesIfNeeded();
-  seedPeopleIfNeeded();
+  await storage.ensureReady();
+  await openDb(DATA_DIR);
+  await migrateLegacyIfNeeded();
+  await seedTagRegistriesIfNeeded();
+  await seedPeopleIfNeeded();
   try {
-    authLayer.bootstrapFromEnv(process.env);
+    await authLayer.bootstrapFromEnv(process.env);
   } catch (e) {
     console.error('[auth] bootstrap failed: ' + e.message);
     throw e;
   }
-  try {
-    loadRegistry().forEach((p) => {
-      try {
-        writeExportsFor(p.slug, loadProject(p.slug));
-      } catch (e) {
-        console.error('[export] initial write failed for ' + p.slug + ': ' + e.message);
+  if (storage.BACKEND === 'fs') {
+    try {
+      const registry = await loadRegistry();
+      for (const p of registry) {
+        try {
+          writeExportsFor(p.slug, await loadProject(p.slug));
+        } catch (e) {
+          console.error('[export] initial write failed for ' + p.slug + ': ' + e.message);
+        }
       }
-    });
-  } catch (e) {
-    console.error('[export] initial pass failed: ' + e.message);
+    } catch (e) {
+      console.error('[export] initial pass failed: ' + e.message);
+    }
   }
   initialized = true;
 }
 
+const server = http.createServer(requestHandler);
+
 if (require.main === module) {
   init().then(() => {
-    server.listen(PORT, HOST, () => {
-      const mode = authLayer.authRequired(API_TOKEN)
-        ? (authLayer.multiUserEnabled() ? 'multi-user' : 'bearer token')
+    server.listen(PORT, HOST, async () => {
+      const mode = await authLayer.authRequired(API_TOKEN)
+        ? (await authLayer.multiUserEnabled() ? 'multi-user' : 'bearer token')
         : 'open';
       console.log('Project tracker ' + VERSION + ' listening on http://' + HOST + ':' + PORT);
       console.log('API base: ' + API_BASE + '   auth: ' + mode);

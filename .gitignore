@@ -6,6 +6,7 @@ data/
 exports/
 
 node_modules/
+.vercel/
 *.log
 
 # Playwright output

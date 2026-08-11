@@ -6,7 +6,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "db:init": "node -e \"require('./lib/storage').ensureReady().then(()=>{console.log('storage ready');process.exit(0)}).catch(e=>{console.error(e);process.exit(1)})\""
   },
   "engines": {
     "node": ">=22.5"
