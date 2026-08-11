@@ -2562,7 +2562,7 @@ async function handleApi(req, res, pathname) {
 // Server
 // ---------------------------------------------------------------------------
 
-const server = http.createServer((req, res) => {
+function requestHandler(req, res) {
   const started = process.hrtime.bigint();
   const pathname = (req.url || '/').split('?')[0];
 
@@ -2626,9 +2626,18 @@ const server = http.createServer((req, res) => {
   }
 
   serveStatic(req, res);
-});
+}
 
-if (require.main === module) {
+const server = http.createServer(requestHandler);
+
+let initialized = false;
+
+/**
+ * Initialize application state without binding a network port. Deployment
+ * adapters call this once per process before forwarding requests.
+ */
+async function init() {
+  if (initialized) return;
   migrateLegacyIfNeeded();
   seedTagRegistriesIfNeeded();
   seedPeopleIfNeeded();
@@ -2636,6 +2645,7 @@ if (require.main === module) {
     authLayer.bootstrapFromEnv(process.env);
   } catch (e) {
     console.error('[auth] bootstrap failed: ' + e.message);
+    throw e;
   }
   try {
     loadRegistry().forEach((p) => {
@@ -2648,15 +2658,24 @@ if (require.main === module) {
   } catch (e) {
     console.error('[export] initial pass failed: ' + e.message);
   }
-  server.listen(PORT, HOST, () => {
-    const mode = authLayer.authRequired(API_TOKEN)
-      ? (authLayer.multiUserEnabled() ? 'multi-user' : 'bearer token')
-      : 'open';
-    console.log('Project tracker ' + VERSION + ' listening on http://' + HOST + ':' + PORT);
-    console.log('API base: ' + API_BASE + '   auth: ' + mode);
-    console.log('Projects directory: ' + PROJECTS_DIR);
-    console.log('Auth database: ' + path.join(DATA_DIR, 'tracker.db'));
+  initialized = true;
+}
+
+if (require.main === module) {
+  init().then(() => {
+    server.listen(PORT, HOST, () => {
+      const mode = authLayer.authRequired(API_TOKEN)
+        ? (authLayer.multiUserEnabled() ? 'multi-user' : 'bearer token')
+        : 'open';
+      console.log('Project tracker ' + VERSION + ' listening on http://' + HOST + ':' + PORT);
+      console.log('API base: ' + API_BASE + '   auth: ' + mode);
+      console.log('Projects directory: ' + PROJECTS_DIR);
+      console.log('Auth database: ' + path.join(DATA_DIR, 'tracker.db'));
+    });
+  }).catch((e) => {
+    console.error('[startup] init failed:', e);
+    process.exit(1);
   });
 }
 
-module.exports = { server, migrateLegacyIfNeeded, closeDb, authLayer };
+module.exports = { server, requestHandler, init, migrateLegacyIfNeeded, closeDb, authLayer };
