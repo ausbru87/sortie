@@ -25,6 +25,8 @@ portable JSON; multi-user auth and project ACLs use SQLite (`data/tracker.db`).
 - ETag/`If-Match` optimistic concurrency.
 - An **[MCP server](mcp/)** so agents can drive the tracker.
 - Installable as a **PWA** — works on an iPhone home screen, offline-tolerant.
+- Draft **[macOS native client](macos/)** (SwiftUI) — standalone or linked to a
+  central Sorties server, offline-first with sync on reconnect.
 
 ## Run it
 
@@ -54,9 +56,12 @@ exports/
     tasks.csv
     risks.csv
 public/                           # static UI (index.html, app.js, styles.css, brand assets)
+macos/                            # draft native macOS client (SwiftUI, offline-first)
 server.js                         # HTTP server + API
 openapi.yaml                      # API spec; also served at GET /openapi.yaml
 docs/api.md                       # API reference
+docs/macos-client.md              # macOS client + offline sync protocol
+lib/offline-sync.js               # sync merge reference (pinned by tests)
 test/                             # API test suite (node --test)
 mcp/                              # MCP server for agents (the only npm deps)
 ```
