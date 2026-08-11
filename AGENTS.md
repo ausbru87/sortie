@@ -2,15 +2,18 @@
 
 ## Repository role
 
-This personal repository (`ausbru87/sortie`) is the canonical source for the
-Sorties product. Application behavior must be implemented and tested here
-first. Keep the application deployment-neutral.
+This repository (`ausbru87/sortie`) is the single source for the Sorties
+product. There is no downstream overlay repository. Implement and test
+application behavior here.
 
-The downstream `coder-internal/sortie` repository consumes personal `main`
-through an automated sync pull request. It may add only organization-specific
-packaging and deployment integration, currently the Vercel entrypoint, Neon
-persistence adapters, GitHub Actions, and internal diagnostics. Do not develop
-general product functionality only in the downstream repository.
+Primary deployment target is a long-lived Node 22.5+ container with a
+persistent volume and exactly one writer — Docker Compose locally, Kubernetes
+(including AWS GovCloud EKS) in production. See `docs/govcloud/` for the
+GovCloud migration runbooks. Do not add Vercel or Neon dependencies.
+
+OIDC providers in use: Keycloak (GovCloud) and Authelia (homelab). Both are
+already supported in `lib/oidc.js`. Prefer naming the configured provider over
+a generic "SSO" label when the UI can detect it.
 
 ## Product language
 
@@ -29,16 +32,17 @@ a deliberate migration is designed and tested.
 
 ## Runtime architecture
 
-- `server.js` is the deployment-neutral application runtime. It exports
-  `init()` and `requestHandler`, and starts an HTTP listener for containers.
-- `lib/storage.js` defines the asynchronous document-store contract. Personal
-  Docker/Kubernetes deployments default to filesystem JSON under `DATA_DIR`.
-- `lib/db.js` defines the asynchronous identity-store contract. Personal
-  deployments default to SQLite through `lib/identity-sqlite.js`.
-- Adapter injection uses `SORTIE_DOCUMENT_STORE` and
-  `SORTIE_IDENTITY_STORE`. See `docs/deployment-adapters.md`.
-- Personal deployments target Docker Compose or Kubernetes with persistent
-  storage and one writer. Never add Vercel or Neon dependencies here.
+- `server.js` is the application runtime. It exports `init()` and
+  `requestHandler`, and starts an HTTP listener for containers.
+- `lib/storage.js` defines the asynchronous document-store contract. Default
+  is filesystem JSON under `DATA_DIR`.
+- `lib/db.js` defines the asynchronous identity-store contract. Default is
+  SQLite through `lib/identity-sqlite.js`.
+- Optional adapter injection uses `SORTIE_DOCUMENT_STORE` and
+  `SORTIE_IDENTITY_STORE`. See `docs/deployment-adapters.md`. Keep the
+  contracts; do not reintroduce serverless-ephemeral storage adapters.
+- Deployments use a persistent volume and one writer. In-process write locks
+  and SQLite both require that.
 
 Login accounts and assignees are related but stored differently: users live in
 the identity store, while manually registered non-user assignees live in the
@@ -47,18 +51,14 @@ automatically selectable as assignees by display name.
 
 ## Development workflow
 
-1. Start from personal `main` and implement product changes here.
-2. Add regression coverage. Run `npm test` before pushing.
-3. Push the completed personal change to `ausbru87/sortie`.
-4. Trigger the downstream `Sync personal upstream` workflow. It creates or
-   updates `sync/personal-main` and opens a pull request against internal
-   `main`.
-5. Let downstream CI pass before merging. A successful CI run on internal
-   `main` triggers the Vercel production deployment.
+1. Branch from `main` (or work on `main` for small changes).
+2. Implement the change and add regression coverage.
+3. Run `npm test` before pushing.
+4. Push and open a pull request against `main` when review is needed.
+5. CI runs `npm test` on pull requests and on pushes to `main`.
 
-Do not copy ephemeral SQLite or JSON state into serverless deployments. Do not
-place organization credentials, Vercel configuration, or internal-only code in
-this repository.
+Do not commit secrets, live `.vercel/` output, or ephemeral SQLite/JSON state
+from a personal checkout.
 
 ## Verification
 

@@ -59,71 +59,20 @@ There is **no data to migrate.** Do not write an export script.
 
 ---
 
-## Step 3 — rewrite `AGENTS.md`
+## Step 3 — rewrite `AGENTS.md` ✅ done
 
-The highest-value change in this runbook, because `AGENTS.md` is the first file
-the next agent reads and it currently instructs them to maintain a downstream
-repository that no longer exists.
-
-Delete:
-
-- the repository-role section naming `coder-internal/sortie` as a downstream
-  consumer fed by an automated sync pull request
-- *"Never add Vercel or Neon dependencies here"* — now trivially true
-- the multi-step personal → downstream → Vercel deployment workflow
-- the `## Coder-internal overlay` section, which also names `SESSION_SECRET` and
-  `APP_BASE_URL` — **neither of which any code reads**
-
-Keep, and keep binding:
-
-- the product vocabulary (Sortie / Objective / Check / Track / Waypoint /
-  Hazard) and the rule that API paths and stored field names retain
-  `project`/`task`/`subtask`/etc. for compatibility
-- the runtime architecture section
-- the verification requirements, particularly that authentication, OIDC
-  provisioning, ACLs, and assignee behaviour need tests in `test/auth.test.js`,
-  and that frontend selectors must stay consistent with `public/index.html`
-
-Replace the deleted parts with: one repository, container deployment to GovCloud
-EKS, single writer, controlled data, Keycloak in GovCloud and Authelia in the
-homelab. Point at `docs/govcloud/`.
+`AGENTS.md` now describes a single repository, container deployment (including
+GovCloud EKS), Keycloak/Authelia OIDC, and points at `docs/govcloud/`. The
+downstream sync / Vercel workflow language is gone. Product vocabulary,
+runtime architecture, and verification rules remain binding.
 
 ---
 
-## Step 4 — add CI ⚠️ this is a gap, not a cleanup
+## Step 4 — add CI ✅ done
 
-**`origin/main` has no `.github/` directory at all.** There is no CI on this
-repository — the workflows lived downstream and are being archived with it.
-
-The test suite is the project's main safety net and nothing currently runs it.
-Add a minimal workflow:
-
-```yaml
-name: CI
-on:
-  pull_request:
-  push:
-    branches: [main]
-permissions:
-  contents: read
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm test
-```
-
-Note: **no `npm ci`.** There are no dependencies and no `node_modules`, so
-`npm ci` would fail or be a no-op. `npm test` is `node --test test/*.test.js`
-and needs nothing installed.
-
-If you want a container build-and-push job, see runbook 3 step 1 — in GovCloud
-that likely needs a self-hosted runner or an OIDC-federated role rather than
-long-lived keys.
+`.github/workflows/ci.yml` runs `npm test` on pull requests and pushes to
+`main`. No `npm ci` — there are no package dependencies. Container
+build-and-push for GovCloud is still covered in runbook 3 step 1.
 
 ---
 
@@ -149,17 +98,13 @@ If you keep the ECS definition as a fallback, record that **SQLite over NFS has
 known locking hazards**, so the EFS mount it specifies is not a safe substitute
 for an EBS volume. `tracker.db` holds all authentication state.
 
-**`README.md`** — the Vercel and Neon sections that existed downstream are not
-in this repository's README, so there is nothing to delete. Two genuine fixes:
+**`README.md`** — Deployment section now names GovCloud EKS and points at
+`docs/govcloud/`. The Google Fonts / "nothing else calls the internet" claim
+is still wrong; that fix belongs in runbook 2 item 2.
 
-- the `## Notes` section claims *"Nothing else calls the internet"* after the
-  Google Fonts note. False — see runbook 2 item 2.
-- the `## Deployment` section should name GovCloud EKS as the target and point
-  at `docs/govcloud/`.
-
-**`docs/deployment-adapters.md`** mentions serverless downstreams providing
-persistent adapter implementations. The generic contract is worth keeping — see
-the index — but that sentence no longer describes anything real.
+**`docs/deployment-adapters.md`** — rewritten for a single-repo container
+deployment. Adapter injection contracts remain; "serverless downstream"
+language is gone.
 
 ---
 

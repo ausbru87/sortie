@@ -31,10 +31,10 @@ workflows — lived only in `coder-internal/sortie`. Verified against
 `origin/main`: all absent, and `package.json` has no `dependencies` block at
 all. Archiving the downstream repository disposes of the entire overlay.
 
-**`ausbru87/sortie` becomes the single repository.** The two-repo
+**`ausbru87/sortie` is the single repository.** The two-repo
 canonical/downstream split, the `sync-personal.yml` automation, and the
-"keep the app deployment-neutral" constraint all end. `AGENTS.md` still
-describes that split and is wrong until updated — see the decommission runbook.
+old "keep the app deployment-neutral for a Vercel overlay" constraint are
+gone. `AGENTS.md` and CI now reflect that.
 
 **Target is AWS GovCloud EKS**, using the existing `deploy/k8s/` manifests as a
 starting point. Not Fargate, not Cloud Run, not Lambda. The application is a
@@ -128,9 +128,8 @@ documents are wrong:
   nothing** — it copies an explicit allowlist of files, so there is no
   `node_modules` in the image and no lockfile is consumed at build time. That is
   a hardening positive: no third-party layer to scan or attest.
-- **There is no CI.** `origin/main` has no `.github/` directory; the workflows
-  lived downstream. The test suite is the main safety net and nothing runs it.
-  See runbook 1 step 4.
+- **CI now lives here.** `.github/workflows/ci.yml` runs `npm test` on PRs and
+  `main`. Container build-and-push for GovCloud is still runbook 3.
 
 ## Verification baseline
 

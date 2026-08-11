@@ -237,22 +237,22 @@ works as a service admin for MCP.
 
 ## Deployment
 
-The application runtime and persistence layers are deployment-neutral. Docker
-and Kubernetes use the bundled filesystem/SQLite adapters; other distributions
-can inject persistent adapters without forking application code. See
+This repository is the single source for Sorties. The app is a long-lived
+Node 22.5+ process: JSON project docs and SQLite auth/ACL state (`tracker.db`)
+both live under `DATA_DIR`. Docker and Kubernetes use the bundled
+filesystem/SQLite adapters; optional persistent adapters can be injected
+without forking application code. See
 [`docs/deployment-adapters.md`](docs/deployment-adapters.md).
 
-One artifact, several runtimes. The app is a long-lived Node 22.5+ process:
-JSON project docs and SQLite auth/ACL state (`tracker.db`) both live under
-`DATA_DIR`. That is the contract for every target below. Full notes, manifests,
-and serverless templates live in **[deploy/README.md](deploy/README.md)**.
+Full notes and manifests live in **[deploy/README.md](deploy/README.md)**.
+AWS GovCloud EKS migration runbooks are in **[docs/govcloud/](docs/govcloud/)**.
 
 | Runtime | Entry point |
 |---|---|
 | Bare process / systemd | `node server.js` (unit below) |
 | Docker / Compose | [`Dockerfile`](Dockerfile) + [`docker-compose.yml`](docker-compose.yml) |
-| Kubernetes | [`deploy/k8s/`](deploy/k8s/) |
-| Container serverless (Cloud Run, ECS Fargate, …) | [`deploy/serverless/`](deploy/serverless/) |
+| Kubernetes (incl. GovCloud EKS) | [`deploy/k8s/`](deploy/k8s/) |
+| Container platforms (Cloud Run, ECS Fargate, …) | [`deploy/serverless/`](deploy/serverless/) |
 
 **Do not run more than one replica against the same data volume.** Project write
 locks are in-process, and SQLite expects a single writer. Native FaaS (Lambda

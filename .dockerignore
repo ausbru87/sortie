@@ -4,6 +4,7 @@ node_modules
 *.log
 .git
 .github
+.vercel
 deploy
 brand-proto
 mcp
