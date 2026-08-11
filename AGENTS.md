@@ -26,6 +26,7 @@ Use the Sorties vocabulary in user-facing copy:
 - Workstream: Track
 - Milestone: Waypoint
 - Risk: Hazard
+- Personal backlog / inbox: Ready Room (per-user space; not a shared sortie)
 
 API paths and stored field names retain their existing `project`, `task`,
 `subtask`, `workstream`, `milestone`, and `risk` names for compatibility unless

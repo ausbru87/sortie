@@ -1867,9 +1867,10 @@ describe('appearance settings', () => {
   test('settings: default to the stock accent and no marking', async () => {
     const { status, body } = await s.api('GET', '/settings');
     assert.equal(status, 200);
-    assert.equal(body.settings.accent, '#7511e2');
+    assert.equal(body.settings.accent, '#2f6feb');
     assert.equal(body.settings.classification.enabled, false);
-    assert.equal(body.resolved.accent, '#7511e2');
+    assert.equal(body.resolved.accent, '#2f6feb');
+    assert.equal(body.scope, 'instance');
     assert.ok(body.levels.some((l) => l.id === 'top-secret'));
     // The banner text is always the written label, never colour alone.
     assert.equal(body.resolved.classification.banner, 'UNCLASSIFIED');
@@ -1892,19 +1893,19 @@ describe('appearance settings', () => {
   });
 
   test('settings: accent round-trips, and "" resets it', async () => {
-    let r = await s.api('PATCH', '/settings', { accent: '#2F6FEB' });
+    let r = await s.api('PATCH', '/settings', { accent: '#7511E2' });
     assert.equal(r.status, 200);
-    assert.equal(r.body.settings.accent, '#2f6feb');   // normalised to lower case
-    assert.equal((await s.api('GET', '/settings')).body.settings.accent, '#2f6feb');
+    assert.equal(r.body.settings.accent, '#7511e2');   // normalised to lower case
+    assert.equal((await s.api('GET', '/settings')).body.settings.accent, '#7511e2');
     r = await s.api('PATCH', '/settings', { accent: '' });
-    assert.equal(r.body.settings.accent, '#7511e2');
+    assert.equal(r.body.settings.accent, '#2f6feb');
   });
 
   test('settings: a bad accent is refused and changes nothing', async () => {
     const r = await s.api('PATCH', '/settings', { accent: 'rebeccapurple' });
     assert.equal(r.status, 422);
     assert.equal(r.body.error.details[0].field, 'accent');
-    assert.equal((await s.api('GET', '/settings')).body.settings.accent, '#7511e2');
+    assert.equal((await s.api('GET', '/settings')).body.settings.accent, '#2f6feb');
   });
 
   test('settings: a caveat is upper-cased and joined to the label with //', async () => {

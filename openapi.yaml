@@ -1157,10 +1157,10 @@ paths:
       operationId: getSettings
       summary: Read the appearance settings.
       description: |
-        The instance-wide accent colour and classification banner. Server-held
-        rather than per-browser on purpose: these describe the deployment, not
-        one person's preference. If this instance is marked CUI, it is marked
-        CUI on every screen that opens it.
+        Accent color for the caller (per-user when multi-user auth is on) and
+        the instance classification banner. Classification is still a statement
+        about the deployment: if this instance is marked CUI, it is marked CUI
+        on every screen that opens it.
       responses:
         "200":
           description: OK
@@ -1453,7 +1453,7 @@ components:
         settings:
           type: object
           properties:
-            accent: { type: string, example: "#7511e2" }
+            accent: { type: string, example: "#2f6feb" }
             classification:
               type: object
               properties:

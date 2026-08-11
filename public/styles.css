@@ -1,6 +1,6 @@
 /* ================================================================
    Design tokens
-   Palette: warm near-black ink + electric purple accent family.
+   Palette: warm near-black ink + blue accent family.
    UI typeface: Geist for prose, JetBrains Mono for data and labels
    (both loaded via Google Fonts).
 
@@ -9,7 +9,7 @@
    ================================================================ */
 :root {
   /* Core surfaces. Warm-tinted rather than neutral: the greys carry a trace of
-     brown so the purple accent reads as deliberate against them instead of
+     brown so the accent reads as deliberate against them instead of
      floating on dead grey. Nothing here is pure #000 or #fff. */
   --bg: #131211;
   --panel: #191817;
@@ -28,10 +28,10 @@
   --r-surface: 0px;
   --r-control: 4px;
 
-  /* Brand accent family */
-  --accent: #7511e2;       /* primary CTA */
-  --accent-hover: #9747ff; /* hover / pressed */
-  --accent-soft: #bc7cff;  /* accent text on a dark surface */
+  /* Brand accent family (default blue; users can override per account) */
+  --accent: #2f6feb;       /* primary CTA */
+  --accent-hover: #5b8ff5; /* hover / pressed */
+  --accent-soft: #8eb6ff;  /* accent text on a dark surface */
 
   /* Semantic status colours */
   --todo: #a19cc8;         /* muted lavender */
@@ -69,9 +69,9 @@
   --code-bg: rgba(54, 41, 0, 0.07);
   --backdrop: rgba(26, 22, 12, 0.35);
 
-  --accent: #7511e2;
-  --accent-hover: #5c0ebb;
-  --accent-soft: #7511e2;
+  --accent: #2f6feb;
+  --accent-hover: #1d56c4;
+  --accent-soft: #2f6feb;
 
   --todo: #4a408f;
   --in_progress: #1d63c2;
@@ -144,6 +144,37 @@ header {
 
 .headerRow { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .headerControls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+.accountMenu { position: relative; }
+.accountMenuBtn {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-weight: 600;
+}
+.accountMenuCaret { font-size: 10px; opacity: 0.7; }
+.accountMenuPanel {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+  min-width: 220px;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--r-surface); padding: 6px;
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.accountMenuPanel.hidden { display: none; }
+.accountMenuItem {
+  display: block; width: 100%; text-align: left;
+  background: none; border: none; color: var(--ink);
+  font: inherit; font-size: 13px; padding: 9px 10px;
+  border-radius: var(--r-control); cursor: pointer; text-decoration: none;
+}
+.accountMenuItem:hover, .accountMenuItem:focus-visible {
+  background: var(--panel-2); outline: none;
+}
+.accountMenuRule {
+  height: 1px; background: var(--line); margin: 4px 6px;
+}
+.accountMenuMeta {
+  margin: 0; padding: 6px 10px 2px; font-size: 11px; color: var(--muted);
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+}
 
 .projectSwitch { display: flex; align-items: center; gap: 8px; }
 .projectSwitch select {
@@ -1215,6 +1246,82 @@ input[type=color] {
 .checkToggle:hover { color: var(--ink); }
 .checkToggle input { accent-color: var(--accent); width: auto; margin: 0; }
 
+/* --- handbook / docs ------------------------------------------------- */
+.docsArticle {
+  max-width: 42rem;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  padding-bottom: 48px;
+}
+.docsToc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.docsToc a {
+  color: var(--accent-soft);
+  text-decoration: none;
+}
+.docsToc a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.docsSection h2 {
+  margin: 0 0 10px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  border-bottom: none;
+  padding-bottom: 0;
+}
+.docsSection p,
+.docsSection li {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+.docsSection p { margin: 0 0 10px; }
+.docsSection ul,
+.docsSection ol {
+  margin: 0 0 10px;
+  padding-left: 1.25rem;
+}
+.docsSection li + li { margin-top: 6px; }
+.docsSection code {
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 12px;
+  background: var(--code-bg);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.docsVocab {
+  margin: 0;
+  display: grid;
+  gap: 12px;
+}
+.docsVocab > div {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  gap: 12px 16px;
+  align-items: baseline;
+}
+.docsVocab dt {
+  margin: 0;
+  font-family: "JetBrains Mono", "Geist Mono", monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-soft);
+}
+.docsVocab dd {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+@media (max-width: 560px) {
+  .docsVocab > div { grid-template-columns: 1fr; gap: 2px; }
+}
+
 /* --- administration -------------------------------------------------- */
 .adminLink {
   text-decoration: none;
@@ -1235,6 +1342,15 @@ input[type=color] {
 .adminActions { white-space: nowrap; }
 .adminActions button { margin-left: 12px; font-size: 12px; }
 .adminActions button:first-child { margin-left: 0; }
+.adminRoleSelect {
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--ink);
+  border-radius: var(--r-control); padding: 5px 8px; font-size: 12px; font-family: inherit;
+}
+#adminUsersSection .adminAdd input,
+#adminUsersSection .adminAdd select,
+#adminMembersSection .adminAdd select {
+  flex: 1 1 120px;
+}
 .adminNum { font-family: "JetBrains Mono", "Geist Mono", monospace; font-size: 12px; }
 /* Not interactive here -- it is a swatch showing the tag as it appears. */
 .adminChip { cursor: default; pointer-events: none; }

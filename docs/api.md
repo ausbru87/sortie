@@ -281,32 +281,37 @@ unless you pass `?force=true`.
 
 ## Appearance settings
 
-`GET /api/v1/settings` returns the instance-wide appearance, and `PATCH` changes
-it. Both are deliberately **server-side, not per-browser**: they are statements
-about the deployment rather than someone's preference. If this instance is
-marked CUI, it is marked CUI on every screen that opens it.
+`GET /api/v1/settings` returns appearance for the caller, and `PATCH` changes
+it. **Classification** is instance-wide (admins only once multi-user auth is
+on): if this instance is marked CUI, it is marked CUI on every screen.
+**Accent** is per signed-in user in multi-user mode (`scope: "user"`); without
+multi-user it stays on the shared settings document (`scope: "instance"`).
 
 ```json
 {
-  "settings": { "accent": "#7511e2",
+  "settings": { "accent": "#2f6feb",
                 "classification": { "enabled": false, "level": "unclassified", "caveat": "" } },
-  "resolved": { "accent": "#7511e2",
+  "resolved": { "accent": "#2f6feb",
                 "classification": { "id": "unclassified", "label": "UNCLASSIFIED",
                                     "color": "#008000", "text": "#ffffff",
                                     "caveat": "", "banner": "UNCLASSIFIED" } },
   "levels":   [ /* the five below, in ascending order */ ],
-  "defaults": { /* what a reset restores */ }
+  "defaults": { /* what a reset restores */ },
+  "scope":    "user"
 }
 ```
 
-`settings` is what is stored; `resolved` is what to render, including the
-assembled `banner` string and the foreground colour to put on that background.
-A `PATCH` merges — send only what changes — and returns the same shape.
+`settings.accent` is the effective accent for the caller; classification in
+`settings` is what is stored instance-wide. `resolved` is what to render,
+including the assembled `banner` string and the foreground colour to put on
+that background. A `PATCH` merges — send only what changes — and returns the
+same shape.
 
-**`accent`** is a hex colour. `""` resets it to the default, which is otherwise
-impossible to get back without knowing the original by heart. Only the base hue
-is stored; the hover and "soft" relatives are mixed from it in CSS, per theme,
-so a custom accent tracks light/dark automatically.
+**`accent`** is a hex colour (default `#2f6feb`). `""` resets it to the
+default, which is otherwise impossible to get back without knowing the
+original by heart. Only the base hue is stored; the hover and "soft" relatives
+are mixed from it in CSS, per theme, so a custom accent tracks light/dark
+automatically.
 
 **Classification levels** are a closed set. There is no universally mandated hex
 value for a marking, so these are the colours in common use — a convention, not

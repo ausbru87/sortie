@@ -81,7 +81,7 @@
     <!-- Classification marking. Empty and hidden unless switched on in
          Admin > Appearance. role="status" so it is announced rather than
          being a purely visual cue, and the label is always written out --
-         the colour on its own is not authoritative. -->
+         the color on its own is not authoritative. -->
     <div class="classBanner" id="classBanner" role="status"></div>
     <div class="headerRow">
       <!-- The glyph is the way home, so it is a real link: middle-click and
@@ -109,11 +109,23 @@
           <select id="projectSwitcher" title="Switch sortie"></select>
           <button type="button" class="ghost" id="manageProjectsBtn">Sorties</button>
         </div>
-        <a class="ghost adminLink" href="/admin" id="adminLink" data-route="1" title="Manage tags and assignees">Admin</a>
-        <div class="authChip hidden" id="authChip">
-          <span id="authUserLabel"></span>
-          <button type="button" class="ghost" id="logoutBtn" title="Sign out">Sign out</button>
+        <div class="accountMenu hidden" id="accountMenu">
+          <button type="button" class="ghost accountMenuBtn" id="accountMenuBtn" aria-haspopup="menu" aria-expanded="false">
+            <span id="authUserLabel"></span>
+            <span class="accountMenuCaret" aria-hidden="true">▾</span>
+          </button>
+          <div class="accountMenuPanel hidden" id="accountMenuPanel" role="menu">
+            <button type="button" class="accountMenuItem" id="readyRoomBtn" role="menuitem" title="Your personal backlog">Ready Room</button>
+            <div class="accountMenuRule" role="separator"></div>
+            <a class="accountMenuItem" href="/docs" id="accountDocsLink" data-route="1" role="menuitem">Docs</a>
+            <a class="accountMenuItem" href="/admin#appearance" id="accountAppearanceLink" data-route="1" role="menuitem">Appearance</a>
+            <a class="accountMenuItem hidden" href="/admin#organization" id="accountOrgLink" data-route="1" role="menuitem">Organization</a>
+            <div class="accountMenuRule" role="separator"></div>
+            <p class="accountMenuMeta" id="accountMenuMeta"></p>
+            <button type="button" class="accountMenuItem" id="logoutBtn" role="menuitem">Sign out</button>
+          </div>
         </div>
+        <a class="ghost hidden" href="/admin#appearance" id="settingsLink" data-route="1" title="Appearance and organization">Settings</a>
         <a class="ghost hidden" href="/login" id="loginLink" data-route="1">Sign in</a>
         <div class="themeToggle" id="themeToggle">
           <button type="button" data-theme-choice="dark" title="Dark mode">
@@ -177,40 +189,121 @@
     </div>
 
 
-    <!-- Administration. Both scopes on one page: promote/demote moves a tag
-         between them, so seeing them together beats navigating back and forth. -->
-    <div id="adminView" class="hidden">
+    <!-- Handbook: philosophy + how to use. Available to every signed-in user. -->
+    <div id="docsView" class="hidden">
       <div class="homeHead">
         <div>
-          <p class="eyebrow">Administration</p>
-          <h2 class="homeTitle">Settings</h2>
-          <p class="homeSub muted">Appearance, tags and assignees. Deleting something still in use asks first and tells you exactly what it is attached to.</p>
+          <p class="eyebrow">Handbook</p>
+          <h2 class="homeTitle">How to fly Sorties</h2>
+          <p class="homeSub muted">The vocabulary, the habits, and why the tool is shaped this way.</p>
         </div>
       </div>
 
-      <section class="section">
+      <article class="docsArticle">
+        <nav class="docsToc" aria-label="On this page">
+          <a href="#docs-philosophy">Philosophy</a>
+          <a href="#docs-words">Vocabulary</a>
+          <a href="#docs-day">A working day</a>
+          <a href="#docs-ready">Ready Room</a>
+          <a href="#docs-rules">Guardrails</a>
+          <a href="#docs-look">Your look</a>
+        </nav>
+
+        <section class="docsSection" id="docs-philosophy">
+          <h2>Philosophy</h2>
+          <p>Sorties is an operations tracker, not a second inbox. It is built to answer one question cleanly: <em>what needs attention on this mission right now?</em></p>
+          <ul>
+            <li><strong>One writer, durable state.</strong> Work lives in plain documents on a persistent volume. No ephemeral cloud store pretending to be the source of truth.</li>
+            <li><strong>Shared words, personal taste.</strong> Sorties, tags, and the classification banner are shared. Your accent color is yours.</li>
+            <li><strong>Closed lists beat free text.</strong> Tags and assignees come from a roster so the board does not dissolve into typos and one-off labels.</li>
+            <li><strong>Attention first.</strong> The home page rolls up overdue work, due-soon work, blocked objectives, and open hazards across every sortie you can see.</li>
+          </ul>
+        </section>
+
+        <section class="docsSection" id="docs-words">
+          <h2>Vocabulary</h2>
+          <p>The UI speaks mission language. The API still uses the older field names in parentheses.</p>
+          <dl class="docsVocab">
+            <div><dt>Sortie</dt><dd>A project — a bounded mission with its own objectives, tracks, and hazards.</dd></div>
+            <div><dt>Objective</dt><dd>A task. The unit of work you open, assign, and move across the board.</dd></div>
+            <div><dt>Check</dt><dd>A subtask under an objective. Small enough to tick off without another meeting.</dd></div>
+            <div><dt>Track</dt><dd>A workstream — a lane of effort inside the sortie (platform, ops, intel…).</dd></div>
+            <div><dt>Waypoint</dt><dd>A milestone — a dated exit gate the sortie is flying toward.</dd></div>
+            <div><dt>Hazard</dt><dd>A risk. Something that can knock the sortie off course if ignored.</dd></div>
+            <div><dt>Ready Room</dt><dd>Your personal backlog. Not a shared sortie — a private staging area before work enters a mission.</dd></div>
+          </dl>
+        </section>
+
+        <section class="docsSection" id="docs-day">
+          <h2>A working day</h2>
+          <ol>
+            <li><strong>Start on Overview.</strong> The brand mark (or home) opens the dashboard: every sortie you can see, plus what is overdue, due soon, blocked, or hazardous.</li>
+            <li><strong>Open a sortie.</strong> Use the grid on Overview, or the Sorties switcher in the header once you are inside one.</li>
+            <li><strong>Add an objective.</strong> Give it a title, optional track/waypoint, owner, due date, and tags. Checks and notes can wait until the work is real.</li>
+            <li><strong>Steer with list or board.</strong> List is for scanning and filtering; board is for status motion (to do → in progress → blocked → done). Cancelled work needs a reason.</li>
+            <li><strong>Log hazards early.</strong> An open hazard on the dashboard is cheaper than a surprise at the waypoint.</li>
+          </ol>
+          <p class="muted">Deep links work: share <code>?task=T12</code> or <code>?risk=R3</code> on a sortie URL and it opens the right dialog.</p>
+        </section>
+
+        <section class="docsSection" id="docs-ready">
+          <h2>Ready Room</h2>
+          <p>From your account menu, <strong>Ready Room</strong> opens (or creates) your personal space. Park objectives that are not ready for a shared sortie yet. When they belong on a mission, move or copy them into that sortie.</p>
+          <p>Ready Room is yours. Shared sorties are for people who have been added as members (owner / editor / viewer).</p>
+        </section>
+
+        <section class="docsSection" id="docs-rules">
+          <h2>Guardrails that keep the board honest</h2>
+          <ul>
+            <li><strong>Tags are a vocabulary.</strong> Register them under Organization (admins) or on the sortie. An objective can carry at most four. Namespaces like <code>area:ops</code> are encouraged.</li>
+            <li><strong>Assignees are a roster.</strong> Owners must be registered people (or signed-in users, who appear automatically). Plural owners are allowed and stored in one canonical order.</li>
+            <li><strong>Membership is real ACL.</strong> Members only see sorties they belong to. Instance admins manage users, membership, tags, assignees, and the classification banner.</li>
+            <li><strong>Optimistic concurrency.</strong> If someone else saved the sortie while you had a dialog open, the server refuses a blind overwrite instead of silently clobbering their edit.</li>
+          </ul>
+        </section>
+
+        <section class="docsSection" id="docs-look">
+          <h2>Your look</h2>
+          <p><strong>Appearance</strong> in the account menu sets your accent color. It is saved on your account and does not change anyone else’s screen. The default is blue until you pick something else.</p>
+          <p>Light/dark theme is local to the browser. The classification banner, when enabled by an admin, is instance-wide — a marking on the deployment, not a preference.</p>
+        </section>
+      </article>
+    </div>
+
+    <!-- Settings. Appearance is for every signed-in user; Organization
+         (users, members, tags, assignees, classification) is instance-admin. -->
+    <div id="adminView" class="hidden">
+      <div class="homeHead">
+        <div>
+          <p class="eyebrow">Settings</p>
+          <h2 class="homeTitle" id="adminPageTitle">Settings</h2>
+          <p class="homeSub muted" id="adminPageSub">Appearance and organization.</p>
+        </div>
+      </div>
+
+      <section class="section" id="adminAppearanceSection">
         <div class="section-head">
           <h2>Appearance</h2>
-          <span class="attnCount">applies to everyone</span>
+          <span class="attnCount" id="adminAppearanceScope">your session</span>
         </div>
 
         <div class="settingRow">
           <div class="settingLabel">
-            <label for="setAccent">Accent colour</label>
-            <p class="muted settingHelp">Buttons, links, tags and the mark. Stored on the server, so everyone sees the same one.</p>
+            <label for="setAccent">Accent color</label>
+            <p class="muted settingHelp" id="adminAccentHelp">Buttons, links, tags and the mark.</p>
           </div>
           <div class="settingControl">
             <div class="swatches" id="accentSwatches"></div>
-            <input type="color" id="setAccent" aria-label="Custom accent colour" />
+            <input type="color" id="setAccent" aria-label="Custom accent color" />
             <code class="hexOut" id="accentHex"></code>
             <button type="button" class="linkish" id="accentReset">Reset</button>
           </div>
         </div>
 
-        <div class="settingRow">
+        <div class="settingRow" id="adminClassRow">
           <div class="settingLabel">
             <label for="setClassOn">Classification banner</label>
-            <p class="muted settingHelp">A marking strip across the top of every page. The written label is the marking &mdash; the colour is only a fast cue, and carries no authority on its own.</p>
+            <p class="muted settingHelp">A marking strip across the top of every page. The written label is the marking &mdash; the color is only a fast cue, and carries no authority on its own.</p>
           </div>
           <div class="settingControl">
             <label class="checkRow"><input type="checkbox" id="setClassOn" /> Show banner</label>
@@ -219,10 +312,33 @@
           </div>
         </div>
 
-        <div class="settingRow">
+        <div class="settingRow" id="adminClassPreviewRow">
           <div class="settingLabel"><span class="settingStatic">Preview</span></div>
           <div class="settingControl"><div class="classPreview" id="classPreview"></div></div>
         </div>
+      </section>
+
+      <div id="adminOrgBlock">
+      <section class="section" id="adminUsersSection">
+        <div class="section-head">
+          <h2>Users</h2>
+          <span class="attnCount" id="adminUsersCount"></span>
+        </div>
+        <p class="muted settingHelp">Instance accounts. Admins manage everything; members only see sorties they are added to.</p>
+        <div class="adminAdd">
+          <input type="text" id="adminNewUsername" placeholder="Username" maxlength="40" autocomplete="off" />
+          <input type="text" id="adminNewDisplayName" placeholder="Display name" maxlength="80" autocomplete="off" />
+          <input type="password" id="adminNewPassword" placeholder="Password" maxlength="200" autocomplete="new-password" />
+          <select id="adminNewUserRole" title="Instance role">
+            <option value="member" selected>member</option>
+            <option value="admin">admin</option>
+          </select>
+          <button type="button" class="ghost" id="adminAddUser">Add user</button>
+        </div>
+        <table>
+          <thead><tr><th>User</th><th>Role</th><th class="right">Actions</th></tr></thead>
+          <tbody id="adminUsers"></tbody>
+        </table>
       </section>
 
       <section class="section">
@@ -240,10 +356,31 @@
         </table>
       </section>
 
+      <section class="section" id="adminMembersSection">
+        <div class="section-head">
+          <h2>Sortie members</h2>
+          <select id="adminProject" title="Which sortie"></select>
+        </div>
+        <p class="muted settingHelp">Who can open this sortie. Owners manage membership; editors mutate; viewers read. Also scopes Sortie tags below.</p>
+        <div class="adminAdd">
+          <select id="adminMemberUser" title="User to add"></select>
+          <select id="adminMemberRole" title="Project role">
+            <option value="editor" selected>editor</option>
+            <option value="viewer">viewer</option>
+            <option value="owner">owner</option>
+          </select>
+          <button type="button" class="ghost" id="adminAddMember">Add member</button>
+        </div>
+        <table>
+          <thead><tr><th>Member</th><th>Role</th><th class="right">Actions</th></tr></thead>
+          <tbody id="adminMembers"></tbody>
+        </table>
+      </section>
+
       <section class="section">
         <div class="section-head">
           <h2>Sortie tags</h2>
-          <select id="adminProject" title="Which sortie's vocabulary"></select>
+          <span class="attnCount" id="adminProjectTagHint">for selected sortie</span>
         </div>
         <div class="adminAdd">
           <input type="text" id="adminNewProjectTag" placeholder="New sortie tag" maxlength="40" />
@@ -269,6 +406,7 @@
           <tbody id="adminPeople"></tbody>
         </table>
       </section>
+      </div><!-- /adminOrgBlock -->
     </div>
 
     <div id="projectView">

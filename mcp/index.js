@@ -311,16 +311,16 @@ server.registerTool('delete_task', {
 
 server.registerTool('get_settings', {
   title: 'Read the appearance settings',
-  description: 'The instance-wide accent colour and classification banner, plus the levels available. Worth checking before quoting anything from this tracker: if a banner is set, that is the marking the data carries.',
+  description: 'The caller\'s accent color (per-user when multi-user auth is on) and the instance classification banner, plus the levels available. Worth checking before quoting anything from this tracker: if a banner is set, that is the marking the data carries.',
   inputSchema: {},
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 }, handler(async () => asText((await client.get('/settings')).data)));
 
 server.registerTool('update_settings', {
   title: 'Change the appearance settings',
-  description: 'Set the accent colour or the classification banner. Both apply to everyone using this instance, not just one browser. Only the fields you pass change.',
+  description: 'Set the accent color (your account when signed in with multi-user auth) or the classification banner (admins only, instance-wide). Only the fields you pass change.',
   inputSchema: {
-    accent: z.string().optional().describe('Hex colour like "#7511e2". Pass "" to reset to the default.'),
+    accent: z.string().optional().describe('Hex color like "#2f6feb". Pass "" to reset to the default.'),
     classification_enabled: z.boolean().optional().describe('Show or hide the banner.'),
     classification_level: z.enum(['unclassified', 'cui', 'confidential', 'secret', 'top-secret']).optional(),
     classification_caveat: z.string().optional()

@@ -106,19 +106,27 @@ async function api(method, path, body) {
     opts.body = JSON.stringify(body);
   }
   const res = await fetch('/api/v1/' + path, opts);
+  const onLogin = location.pathname === '/login' || location.pathname === '/login/';
   if (res.status === 401) {
     // A session can expire while the single-page app is still open. API
     // requests cannot redirect themselves through OIDC, so restart the login
     // flow here and return the user to the exact view they were using.
+    // Never bounce /login → /login (settings/meta probes would loop forever).
+    if (onLogin) {
+      const data = await res.json().catch(() => ({}));
+      const e = data.error || {};
+      throw new Error(e.message || res.statusText || 'unauthorized');
+    }
+    setAuthToken('');
+    CURRENT_USER = null;
     const returnTo = window.location.pathname + window.location.search + window.location.hash;
-    window.location.assign('/auth/login?return_to=' + encodeURIComponent(returnTo));
+    window.location.assign('/login?redirect=' + encodeURIComponent(returnTo));
     return new Promise(() => {});
   }
   // 204 (DELETE) has no body, so tolerate an unparseable response.
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if ((res.status === 401 || res.status === 403) && AUTH_META.authRequired &&
-        location.pathname !== '/login' && location.pathname !== '/login/') {
+    if ((res.status === 401 || res.status === 403) && AUTH_META.authRequired && !onLogin) {
       setAuthToken('');
       CURRENT_USER = null;
       const dest = '/login?redirect=' + encodeURIComponent(location.pathname + location.search);
@@ -1229,7 +1237,7 @@ function wire() {
 // server on every load.
 // ---------------------------------------------------------------------------
 
-const ACCENT_PRESETS = ['#7511e2', '#2f6feb', '#0d9488', '#b45309', '#be123c', '#64748b'];
+const ACCENT_PRESETS = ['#2f6feb', '#7511e2', '#0d9488', '#b45309', '#be123c', '#64748b'];
 
 function applySettings(payload) {
   SETTINGS = payload;
@@ -1318,14 +1326,24 @@ function showView(name) {
   $('#homeView').classList.toggle('hidden', name !== 'home');
   $('#projectView').classList.toggle('hidden', name !== 'project');
   $('#adminView').classList.toggle('hidden', name !== 'admin');
+  $('#docsView').classList.toggle('hidden', name !== 'docs');
   // The switcher and per-project controls are meaningless off a project page.
   $('.projectSwitch').classList.toggle('hidden', name !== 'project');
+  const onLogin = name === 'login';
   const authed = Boolean(CURRENT_USER);
-  $('#authChip').classList.toggle('hidden', !authed);
-  $('#loginLink').classList.toggle('hidden', authed || !AUTH_META.authRequired);
+  const isAdmin = Boolean(CURRENT_USER && CURRENT_USER.role === 'admin');
+  // Login is brand + form only — no settings, theme toggle, or sign-in chrome.
+  $('#themeToggle').classList.toggle('hidden', onLogin);
+  $('#accountMenu').classList.toggle('hidden', onLogin || !authed);
+  $('#settingsLink').classList.toggle('hidden', onLogin || authed || AUTH_META.authRequired);
+  $('#loginLink').classList.toggle('hidden', onLogin || authed || !AUTH_META.authRequired);
+  $('#accountOrgLink').classList.toggle('hidden', !isAdmin);
   if (authed) {
-    $('#authUserLabel').textContent = CURRENT_USER.displayName || CURRENT_USER.username;
+    const label = CURRENT_USER.displayName || CURRENT_USER.username;
+    $('#authUserLabel').textContent = label;
+    $('#accountMenuMeta').textContent = '@' + CURRENT_USER.username;
   }
+  closeAccountMenu();
 }
 
 async function ensureSession() {
@@ -1365,6 +1383,57 @@ async function loadAuthMeta() {
   } catch (_) { /* providers optional when server is older */ }
 }
 
+function closeAccountMenu() {
+  const panel = $('#accountMenuPanel');
+  const btn = $('#accountMenuBtn');
+  if (panel) panel.classList.add('hidden');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleAccountMenu() {
+  const panel = $('#accountMenuPanel');
+  const btn = $('#accountMenuBtn');
+  if (!panel || !btn) return;
+  const open = panel.classList.toggle('hidden') === false;
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function readyRoomStorageKey() {
+  return 'tracker.readyRoom.' + (CURRENT_USER && CURRENT_USER.username || '');
+}
+
+async function openReadyRoom() {
+  if (!CURRENT_USER) return;
+  closeAccountMenu();
+  await loadProjects();
+  let slug = '';
+  try { slug = localStorage.getItem(readyRoomStorageKey()) || ''; } catch { /* private mode */ }
+  if (slug && PROJECTS.some((p) => p.slug === slug && !p.archived)) {
+    navigate('/p/' + slug);
+    return;
+  }
+  // Prefer an existing Ready Room the user already owns (after storage wipe / new device).
+  const named = PROJECTS.find((p) =>
+    !p.archived && /^ready-room/.test(p.slug) &&
+    (p.name === 'Ready Room' || p.name.indexOf('Ready Room') !== -1));
+  if (named) {
+    try { localStorage.setItem(readyRoomStorageKey(), named.slug); } catch { /* */ }
+    navigate('/p/' + named.slug);
+    return;
+  }
+  try {
+    const made = await api('POST', 'projects', {
+      name: 'Ready Room · ' + (CURRENT_USER.displayName || CURRENT_USER.username),
+      color: '#3d5a4c',
+    });
+    try { localStorage.setItem(readyRoomStorageKey(), made.slug); } catch { /* */ }
+    await loadProjects();
+    navigate('/p/' + made.slug);
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
 function wireAuth() {
   const form = $('#loginForm');
   form.addEventListener('submit', async (e) => {
@@ -1390,7 +1459,23 @@ function wireAuth() {
       errEl.classList.remove('hidden');
     }
   });
+  $('#accountMenuBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleAccountMenu();
+  });
+  $('#readyRoomBtn').addEventListener('click', () => { openReadyRoom(); });
+  $('#accountDocsLink').addEventListener('click', () => closeAccountMenu());
+  $('#accountAppearanceLink').addEventListener('click', () => closeAccountMenu());
+  $('#accountOrgLink').addEventListener('click', () => closeAccountMenu());
+  document.addEventListener('click', (e) => {
+    const menu = $('#accountMenu');
+    if (menu && !menu.contains(e.target)) closeAccountMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAccountMenu();
+  });
   $('#logoutBtn').addEventListener('click', async () => {
+    closeAccountMenu();
     try { await api('POST', 'auth/logout'); } catch (_) { /* ignore */ }
     setAuthToken('');
     CURRENT_USER = null;
@@ -1447,13 +1532,27 @@ async function route() {
   }
 
   if (location.pathname === '/admin' || location.pathname === '/admin/') {
+    if (!CURRENT_USER && AUTH_META.multiUser) {
+      navigate('/login?redirect=' + encodeURIComponent(location.pathname + location.hash), true);
+      return;
+    }
     showView('admin');
     $('#title').textContent = 'Sorties';
-    if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Administration ';
-    document.title = 'Sorties — admin';
+    if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Settings ';
+    document.title = 'Sorties — settings';
     await renderAdmin();
+    focusAdminSection(location.hash);
     return;
   }
+
+  if (location.pathname === '/docs' || location.pathname === '/docs/') {
+    showView('docs');
+    $('#title').textContent = 'Sorties';
+    if ($('#subtitle').firstChild) $('#subtitle').firstChild.textContent = 'Handbook ';
+    document.title = 'Sorties — docs';
+    return;
+  }
+
   const slug = slugFromPath(location.pathname);
 
   if (!slug) {
@@ -2063,13 +2162,46 @@ function appendGrouped(tbody, tags, scope) {
   });
 }
 
+function isInstanceAdmin() {
+  return Boolean(CURRENT_USER && CURRENT_USER.role === 'admin');
+}
+
+function focusAdminSection(hash) {
+  const id = (hash || '').replace(/^#/, '');
+  if (id === 'organization') {
+    const org = $('#adminOrgBlock');
+    if (org && !org.classList.contains('hidden')) org.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (id === 'appearance') {
+    const a = $('#adminAppearanceSection');
+    if (a) a.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
 async function renderAdmin() {
   if (!PROJECTS.length) await loadProjects();
   if (!adminSlug || !PROJECTS.some((p) => p.slug === adminSlug)) {
     adminSlug = CURRENT_SLUG || (PROJECTS.find((p) => !p.archived) || PROJECTS[0] || {}).slug || null;
   }
 
+  const admin = isInstanceAdmin();
+  $('#adminOrgBlock').classList.toggle('hidden', !admin);
+  $('#adminClassRow').classList.toggle('hidden', !admin);
+  $('#adminClassPreviewRow').classList.toggle('hidden', !admin);
+  $('#adminPageTitle').textContent = admin ? 'Organization & Appearance' : 'Appearance';
+  $('#adminPageSub').textContent = admin
+    ? 'Your accent, plus instance-wide users, membership, tags and assignees.'
+    : 'Your accent color. Organization settings are limited to instance admins.';
+  $('#adminAppearanceScope').textContent = CURRENT_USER ? 'your account' : 'this instance';
+  $('#adminAccentHelp').textContent = CURRENT_USER
+    ? 'Buttons, links, tags and the mark. Saved for your account only.'
+    : 'Buttons, links, tags and the mark. Stored on the server for this instance.';
+
   renderAppearance();
+  if (!admin) return;
+
+  await renderAdminUsersAndMembers();
 
   const sel = $('#adminProject');
   sel.innerHTML = '';
@@ -2116,6 +2248,90 @@ async function renderAdmin() {
                                     (n ? '?force=true' : '')));
       }
     }, true]]))));
+}
+
+async function renderAdminUsersAndMembers() {
+  const multi = Boolean(AUTH_META.multiUser);
+  if (!multi || !isInstanceAdmin()) return;
+
+  let users = [];
+  try {
+    users = (await api('GET', 'users')).users || [];
+  } catch (err) {
+    users = [];
+    console.warn('could not list users:', err.message);
+  }
+  $('#adminUsersCount').textContent = users.length + ' account' + (users.length === 1 ? '' : 's');
+  const tb = $('#adminUsers');
+  tb.innerHTML = '';
+  if (!users.length) {
+    tb.append(el('tr', {}, el('td', { colspan: '3', class: 'muted' }, 'No users yet.')));
+  }
+  users.forEach((u) => {
+    const label = u.displayName && u.displayName !== u.username
+      ? u.displayName + ' (' + u.username + ')'
+      : u.username;
+    const self = CURRENT_USER && CURRENT_USER.id === u.id;
+    const actions = [];
+    if (!self) {
+      actions.push(['Delete', () => {
+        if (confirm('Delete user "' + u.username + '"?\n\nTheir sortie memberships are removed.')) {
+          adminDo(() => api('DELETE', 'users/' + encodeURIComponent(u.id)));
+        }
+      }, true]);
+    }
+    tb.append(el('tr', {},
+      el('td', {}, label + (self ? ' · you' : '')),
+      el('td', {}, u.role),
+      actions.length ? adminActions(actions) : el('td', { class: 'right muted' }, '—')));
+  });
+
+  const memberUser = $('#adminMemberUser');
+  memberUser.innerHTML = '';
+  memberUser.append(el('option', { value: '' }, 'Select user…'));
+  users.forEach((u) => {
+    memberUser.append(el('option', { value: u.username },
+      (u.displayName || u.username) + ' (' + u.username + ')'));
+  });
+
+  const mb = $('#adminMembers');
+  mb.innerHTML = '';
+  if (!adminSlug) {
+    mb.append(el('tr', {}, el('td', { colspan: '3', class: 'muted' }, 'No sortie selected.')));
+    return;
+  }
+  try {
+    const { members } = await api('GET', 'projects/' + adminSlug + '/members');
+    if (!members.length) {
+      mb.append(el('tr', {}, el('td', { colspan: '3', class: 'muted' }, 'No members yet.')));
+      return;
+    }
+    members.forEach((m) => {
+      const label = m.displayName && m.displayName !== m.username
+        ? m.displayName + ' (' + m.username + ')'
+        : m.username;
+      const roleSel = el('select', { class: 'adminRoleSelect', title: 'Project role' });
+      ['owner', 'editor', 'viewer'].forEach((r) => {
+        roleSel.append(el('option', { value: r }, r));
+      });
+      roleSel.value = m.role;
+      roleSel.onchange = () => {
+        adminDo(() => api('PATCH', 'projects/' + adminSlug + '/members/' + encodeURIComponent(m.userId), {
+          role: roleSel.value,
+        }));
+      };
+      mb.append(el('tr', {},
+        el('td', {}, label),
+        el('td', {}, roleSel),
+        adminActions([['Remove', () => {
+          if (confirm('Remove "' + m.username + '" from this sortie?')) {
+            adminDo(() => api('DELETE', 'projects/' + adminSlug + '/members/' + encodeURIComponent(m.userId)));
+          }
+        }, true]])));
+    });
+  } catch (err) {
+    mb.append(el('tr', {}, el('td', { colspan: '3', class: 'muted' }, err.message)));
+  }
 }
 
 /** Paint the Appearance controls from SETTINGS. */
@@ -2222,4 +2438,27 @@ function wireAdmin() {
     .forEach(([id, fn]) => $(id).addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); fn(); }
     }));
+
+  $('#adminAddUser').addEventListener('click', () => {
+    const username = $('#adminNewUsername').value.trim();
+    const password = $('#adminNewPassword').value;
+    const displayName = $('#adminNewDisplayName').value.trim();
+    const role = $('#adminNewUserRole').value;
+    if (!username) return $('#adminNewUsername').focus();
+    if (!password) return $('#adminNewPassword').focus();
+    adminDo(async () => {
+      await api('POST', 'users', { username, password, displayName: displayName || undefined, role });
+      $('#adminNewUsername').value = '';
+      $('#adminNewPassword').value = '';
+      $('#adminNewDisplayName').value = '';
+      $('#adminNewUserRole').value = 'member';
+    });
+  });
+  $('#adminAddMember').addEventListener('click', () => {
+    if (!adminSlug) return alert('Choose a sortie first.');
+    const username = $('#adminMemberUser').value;
+    const role = $('#adminMemberRole').value;
+    if (!username) return $('#adminMemberUser').focus();
+    adminDo(() => api('POST', 'projects/' + adminSlug + '/members', { username, role }));
+  });
 }

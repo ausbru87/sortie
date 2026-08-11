@@ -2,11 +2,12 @@
 # serverless: one replica, durable volume on /app/data (JSON + tracker.db).
 #
 # From the repo root:
-#   docker compose -f docker/docker-compose.yml up -d --build
+#   docker compose -f docker/docker-compose.yml --env-file docker/.env up -d --build
 #   open http://localhost:4173
 #
-# Optional shared bearer / bootstrap admin / OIDC — copy docker/.env.example
-# to docker/.env or export vars in the shell. See docker/README.md.
+# Optional auth / OIDC — copy docker/.env.example to docker/.env (gitignored).
+# Auth-related vars are injected only via env_file so empty shell defaults cannot
+# wipe them. See docker/README.md.
 services:
   tracker:
     build:
@@ -15,27 +16,15 @@ services:
     image: sortie:local
     ports:
       - "${PORT:-4173}:4173"
+    env_file:
+      - path: .env
+        required: false
     environment:
       PORT: "4173"
       HOST: "0.0.0.0"
       DATA_DIR: /app/data
       EXPORTS_DIR: /app/exports
       LOG_REQUESTS: ${LOG_REQUESTS:-1}
-      CORS_ORIGIN: ${CORS_ORIGIN:-}
-      API_TOKEN: ${API_TOKEN:-}
-      AUTH_REQUIRED: ${AUTH_REQUIRED:-}
-      BOOTSTRAP_ADMIN_USER: ${BOOTSTRAP_ADMIN_USER:-}
-      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
-      SESSION_TTL_MS: ${SESSION_TTL_MS:-}
-      OIDC_PROVIDER: ${OIDC_PROVIDER:-}
-      OIDC_ISSUER: ${OIDC_ISSUER:-}
-      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
-      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
-      OIDC_SCOPES: ${OIDC_SCOPES:-}
-      OIDC_DISPLAY_NAME: ${OIDC_DISPLAY_NAME:-}
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
-      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
     volumes:
       - tracker-data:/app/data
     restart: unless-stopped

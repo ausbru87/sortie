@@ -492,6 +492,40 @@ describe('project-level ACL', () => {
     assert.ok(members.body.members.some((m) => m.userId === aliceId && m.role === 'owner'));
   });
 
+  test('accent is per-user; members can change theirs without admin', async () => {
+    const aliceGet = await s.api('GET', '/settings', undefined, as(aliceToken));
+    assert.equal(aliceGet.status, 200);
+    assert.equal(aliceGet.body.scope, 'user');
+    assert.equal(aliceGet.body.resolved.accent, '#2f6feb');
+
+    const aliceSet = await s.api('PATCH', '/settings', { accent: '#be123c' }, as(aliceToken));
+    assert.equal(aliceSet.status, 200);
+    assert.equal(aliceSet.body.resolved.accent, '#be123c');
+
+    const adminGet = await s.api('GET', '/settings', undefined, as(adminToken));
+    assert.equal(adminGet.body.resolved.accent, '#2f6feb');
+
+    const adminSet = await s.api('PATCH', '/settings', { accent: '#0d9488' }, as(adminToken));
+    assert.equal(adminSet.body.resolved.accent, '#0d9488');
+    assert.equal((await s.api('GET', '/settings', undefined, as(aliceToken))).body.resolved.accent, '#be123c');
+
+    const reset = await s.api('PATCH', '/settings', { accent: '' }, as(aliceToken));
+    assert.equal(reset.body.resolved.accent, '#2f6feb');
+  });
+
+  test('classification banner still requires instance admin', async () => {
+    const denied = await s.api('PATCH', '/settings', {
+      classification: { enabled: true, level: 'cui' },
+    }, as(aliceToken));
+    assert.equal(denied.status, 403);
+
+    const ok = await s.api('PATCH', '/settings', {
+      classification: { enabled: true, level: 'cui' },
+    }, as(adminToken));
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.settings.classification.enabled, true);
+  });
+
   test('legacy API_TOKEN acts as instance admin', async () => {
     s.stop();
     s = await startServer({

@@ -128,7 +128,7 @@ const CLASSIFICATION_LEVELS = [
   { id: 'secret',       label: 'SECRET',       color: '#c8102e', text: '#ffffff' },
   { id: 'top-secret',   label: 'TOP SECRET',   color: '#ff8c00', text: '#000000' },
 ];
-const DEFAULT_ACCENT = '#7511e2';
+const DEFAULT_ACCENT = '#2f6feb';
 const MAX_CAVEAT = 60;
 // Caveats are marking syntax, not prose: SCI controls, dissemination controls,
 // releasability. Letters, digits and the separators those use.
@@ -839,11 +839,11 @@ async function canonicalOwner(value) {
 }
 
 /**
- * Appearance settings: the accent colour and the classification banner.
+ * Appearance settings: accent color + classification banner.
  *
- * A single small document rather than a key/value table -- there are two
- * settings, both global, and a whole-document read-modify-write under one lock
- * is simpler to reason about than partial updates to a store.
+ * Classification is always instance-wide (settings document). Accent is
+ * per signed-in user when multi-user auth is on; otherwise it stays on the
+ * shared settings document (open / single-writer mode).
  *
  * Missing or unreadable falls back to defaults rather than throwing. An
  * appearance preference is not worth failing a request over, and the banner is
@@ -884,19 +884,31 @@ function classificationBanner(c) {
   };
 }
 
-async function settingsPayload() {
+function resolveAccent(settings, user, multiUser) {
+  if (multiUser) {
+    const a = user && user.accent;
+    if (typeof a === 'string' && COLOR_RE.test(a)) return a.toLowerCase();
+    return DEFAULT_ACCENT;
+  }
+  return settings.accent || DEFAULT_ACCENT;
+}
+
+async function settingsPayload(req) {
   const settings = await loadSettings();
+  const multiUser = await authLayer.enforceMembership();
+  const accent = resolveAccent(settings, req && req.user, multiUser);
   return {
-    settings,
-    resolved: { accent: settings.accent, classification: classificationBanner(settings.classification) },
+    settings: { ...settings, accent },
+    resolved: { accent, classification: classificationBanner(settings.classification) },
     levels: CLASSIFICATION_LEVELS,
     defaults: defaultSettings(),
+    scope: multiUser ? 'user' : 'instance',
   };
 }
 
 // GET /api/v1/settings
 async function getSettings(req, res) {
-  sendJson(res, 200, await settingsPayload());
+  sendJson(res, 200, await settingsPayload(req));
 }
 
 // PATCH /api/v1/settings
@@ -904,17 +916,29 @@ async function updateSettings(req, res) {
   const body = await readBody(req);
   const errs = new FieldErrors();
   const next = await loadSettings();
+  const multiUser = await authLayer.enforceMembership();
+  let nextUserAccent; // undefined = unchanged; null = reset; string = set
+  let accentTouched = false;
 
   if (body.accent !== undefined) {
+    accentTouched = true;
     const v = String(body.accent == null ? '' : body.accent).trim();
     // Empty means "back to the default" -- otherwise the only way to undo a
     // custom accent would be to know the original hex by heart.
-    if (!v) next.accent = DEFAULT_ACCENT;
-    else if (!COLOR_RE.test(v)) errs.add('accent', 'must be a hex colour like "#7511e2", or "" to reset');
-    else next.accent = v.toLowerCase();
+    if (!v) {
+      if (multiUser) nextUserAccent = null;
+      else next.accent = DEFAULT_ACCENT;
+    } else if (!COLOR_RE.test(v)) {
+      errs.add('accent', 'must be a hex color like "#2f6feb", or "" to reset');
+    } else if (multiUser) {
+      nextUserAccent = v.toLowerCase();
+    } else {
+      next.accent = v.toLowerCase();
+    }
   }
 
   if (body.classification !== undefined) {
+    if (multiUser) authLayer.requireAdmin(req);
     const c = body.classification;
     if (!c || typeof c !== 'object' || Array.isArray(c)) {
       errs.add('classification', 'must be an object');
@@ -939,8 +963,17 @@ async function updateSettings(req, res) {
   }
   errs.throwIfAny();
 
-  await withLock('::settings', async () => { await saveSettings(next); });
-  sendJson(res, 200, await settingsPayload());
+  if (multiUser && accentTouched) {
+    const user = authLayer.requireUser(req);
+    await auth.setUserAccent(user.id, nextUserAccent);
+    req.user = await auth.getUserById(user.id);
+  }
+
+  const saveGlobal = body.classification !== undefined || (!multiUser && accentTouched);
+  if (saveGlobal) {
+    await withLock('::settings', async () => { await saveSettings(next); });
+  }
+  sendJson(res, 200, await settingsPayload(req));
 }
 
 async function loadRegistry() {
@@ -2558,9 +2591,11 @@ async function handleApi(req, res, pathname) {
       }
       await requireProjectAccess(req, params.slug, minRole);
     }
-    // Instance-wide vocabulary / appearance: admins only once multi-user is on.
+    // Instance-wide vocabulary: admins only once multi-user is on.
+    // Accent in /settings is per-user; classification still requires admin
+    // inside updateSettings.
     if (await authLayer.enforceMembership() && req.method !== 'GET' &&
-        /^\/(tags|people|settings)(\/|$)/.test(rel)) {
+        /^\/(tags|people)(\/|$)/.test(rel)) {
       authLayer.requireAdmin(req);
     }
     // Creating a project requires a signed-in user in multi-user mode.
@@ -2628,11 +2663,12 @@ async function requestHandler(req, res) {
   }
 
   // Client-routed views. The UI is one document: "/" is the dashboard,
-  // "/admin" is vocabulary administration, "/login" is auth, and "/p/<slug>"
-  // is a project. Only these shapes fall back to index.html --
+  // "/admin" is settings, "/docs" is the handbook, "/login" is auth, and
+  // "/p/<slug>" is a sortie. Only these shapes fall back to index.html --
   // a blanket SPA catch-all would turn every typo and every missing asset into
   // a 200 page, which hides real 404s.
   if (pathname === '/' || pathname === '/admin' || pathname === '/admin/' ||
+      pathname === '/docs' || pathname === '/docs/' ||
       pathname === '/login' || pathname === '/login/' ||
       /^\/p\/[a-z0-9-]+\/?$/.test(pathname)) {
     req.url = '/index.html';
