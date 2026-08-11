@@ -371,6 +371,11 @@ plain HTTP. OIDC redirect URIs should use that public HTTPS origin.
 `data/` is the source of truth. `tar czf backup.tgz data/` is a complete backup.
 Restoring is `tar xzf backup.tgz` next to `server.js`. No migrations to run.
 
+## License
+
+Sorties is open source under the **[MIT License](LICENSE)** — free to use,
+modify, and distribute, with copyright and warranty disclaimer retained.
+
 ## Notes
 
 - Fonts (Geist / JetBrains Mono) are loaded from Google Fonts. The app degrades to

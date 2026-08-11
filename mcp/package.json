@@ -2,6 +2,7 @@
   "name": "project-tracker-mcp",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "description": "MCP server exposing the Project Tracker v1 API as tools.",
   "type": "module",
   "bin": { "project-tracker-mcp": "./index.js" },
