@@ -2580,6 +2580,12 @@ async function handleApi(req, res, pathname) {
 async function requestHandler(req, res) {
   const started = process.hrtime.bigint();
   const pathname = (req.url || '/').split('?')[0];
+  // Compatibility callback for OIDC clients provisioned before the versioned
+  // API route was finalized. Keep the query string on req.url; the callback
+  // handler reads code/state from it.
+  const routedPathname = pathname === '/auth/callback'
+    ? API_BASE + '/auth/oidc/callback'
+    : pathname;
 
   if (LOG_REQUESTS && pathname !== '/healthz') {
     res.on('finish', () => {
@@ -2613,10 +2619,10 @@ async function requestHandler(req, res) {
     });
   }
 
-  if (pathname === API_BASE || pathname.startsWith(API_BASE + '/')) {
+  if (routedPathname === API_BASE || routedPathname.startsWith(API_BASE + '/')) {
     Promise.resolve()
-      .then(() => checkAuth(req, pathname))
-      .then(() => handleApi(req, res, pathname))
+      .then(() => checkAuth(req, routedPathname))
+      .then(() => handleApi(req, res, routedPathname))
       .catch((err) => sendError(res, err));
     return;
   }

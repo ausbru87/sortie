@@ -617,7 +617,7 @@ describe('OIDC login end-to-end via auth routes', () => {
         OIDC_ISSUER: `http://127.0.0.1:${idpPort}`,
         OIDC_CLIENT_ID: 'tracker',
         OIDC_CLIENT_SECRET: 'secret',
-        OIDC_REDIRECT_URI: `http://127.0.0.1:${trackerPort}/api/v1/auth/oidc/callback`,
+        OIDC_REDIRECT_URI: `http://127.0.0.1:${trackerPort}/auth/callback`,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -645,10 +645,12 @@ describe('OIDC login end-to-end via auth routes', () => {
     assert.equal(startRes.status, 302);
     const loc = startRes.headers.get('location');
     assert.match(loc, new RegExp('127\\.0\\.0\\.1:' + idpPort));
-    const state = new URL(loc).searchParams.get('state');
+    const authorizationUrl = new URL(loc);
+    assert.equal(authorizationUrl.searchParams.get('redirect_uri'), base + '/auth/callback');
+    const state = authorizationUrl.searchParams.get('state');
 
     const cb = await fetch(
-      base + '/api/v1/auth/oidc/callback?code=abc&state=' + encodeURIComponent(state),
+      base + '/auth/callback?code=abc&state=' + encodeURIComponent(state),
       { redirect: 'manual' }
     );
     assert.equal(cb.status, 302);
