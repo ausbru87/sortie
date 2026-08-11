@@ -346,6 +346,20 @@ describe('multi-user setup and login', () => {
     assert.equal(me.status, 200);
     assert.equal(me.body.user.username, 'admin');
     assert.ok(me.body.memberships.some((m) => m.projectSlug === 'seed' && m.role === 'owner'));
+
+    const roster = await s.api('GET', '/people', undefined, {
+      Authorization: 'Bearer ' + r.body.token,
+    });
+    const adminAssignee = roster.body.people.find((person) => person.name === 'Admin');
+    assert.equal(adminAssignee.username, 'admin');
+    assert.equal(adminAssignee.source, 'user');
+
+    const assigned = await s.api('POST', '/projects/seed/tasks', {
+      title: 'Account-backed assignment',
+      owner: 'Admin',
+    }, { Authorization: 'Bearer ' + r.body.token });
+    assert.equal(assigned.status, 201);
+    assert.equal(assigned.body.owner, 'Admin');
   });
 
   test('setup cannot run twice', async () => {

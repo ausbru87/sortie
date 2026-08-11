@@ -779,6 +779,27 @@ async function loadPeople() {
              .filter((x) => x && typeof x.name === 'string');
 }
 
+/**
+ * The assignable roster is the union of manually registered people and login
+ * accounts. Accounts are projected by display name so a newly provisioned
+ * password/OIDC user is immediately selectable without a second admin step.
+ */
+async function loadAssignablePeople() {
+  const people = new Map((await loadPeople()).map((p) => [personKey(p.name), { ...p }]));
+  for (const user of await auth.listUsers()) {
+    const displayName = String(user.displayName || '').trim();
+    // "+" is the multi-assignee separator; fall back to the constrained
+    // username when an identity provider supplies an ambiguous/long name.
+    const name = displayName && displayName.length <= MAX_PERSON_NAME && !displayName.includes('+')
+      ? displayName
+      : user.username;
+    const key = personKey(name);
+    const existing = people.get(key) || { name };
+    people.set(key, { ...existing, userId: user.id, username: user.username, source: 'user' });
+  }
+  return Array.from(people.values());
+}
+
 async function savePeople(list) {
   await storage.putDoc('people', { people: list });
 }
@@ -801,7 +822,7 @@ function splitOwner(value) {
 async function canonicalOwner(value) {
   const parts = splitOwner(value);
   if (!parts.length) return { value: '' };
-  const known = new Map((await loadPeople()).map((p) => [personKey(p.name), p.name]));
+  const known = new Map((await loadAssignablePeople()).map((p) => [personKey(p.name), p.name]));
   const unknown = [];
   const seen = new Set();
   const out = [];
@@ -2354,7 +2375,7 @@ async function listPeople(req, res) {
       }
     }
   }
-  const people = (await loadPeople())
+  const people = (await loadAssignablePeople())
     .map((x) => ({ ...x, tasks: counts.get(personKey(x.name)) || 0 }))
     .sort((a, b) => b.tasks - a.tasks || a.name.localeCompare(b.name));
   sendJson(res, 200, { people, total: people.length });
@@ -2376,7 +2397,7 @@ async function createPerson(req, res) {
 
   const person = await withLock('::people', async () => {
     const list = await loadPeople();
-    if (list.some((x) => personKey(x.name) === personKey(name))) {
+    if ((await loadAssignablePeople()).some((x) => personKey(x.name) === personKey(name))) {
       throw new ApiError(409, 'person_exists', '"' + name + '" is already in the roster');
     }
     const created = description ? { name, description } : { name };
@@ -2396,6 +2417,13 @@ async function createPerson(req, res) {
 async function deletePerson(req, res, { name }) {
   const force = getQuery(req).get('force') === 'true';
   const out = await withLock('::people', async () => {
+    const account = (await loadAssignablePeople()).find((x) =>
+      x.source === 'user' && personKey(x.name) === personKey(name));
+    if (account) {
+      throw new ApiError(409, 'user_assignee',
+        '"' + account.name + '" is linked to login account "' + account.username +
+        '" and remains assignable while that account exists');
+    }
     const list = await loadPeople();
     const idx = list.findIndex((x) => personKey(x.name) === personKey(name));
     if (idx === -1) throw notFound('no such person: ' + name);
@@ -2453,7 +2481,7 @@ async function getMeta(req, res) {
     groupStatuses: GROUP_STATUSES,
     projectRoles: access.PROJECT_ROLES,
     classificationLevels: CLASSIFICATION_LEVELS.map((l) => l.id),
-    people: (await loadPeople()).map((p) => p.name),
+    people: (await loadAssignablePeople()).map((p) => p.name),
     limits: { maxBodyBytes: MAX_BODY_BYTES, maxTagsPerTask: MAX_TAGS_PER_TASK },
   });
 }
