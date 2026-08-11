@@ -10,19 +10,20 @@ for(let i=0;i<100;i++){try{if((await fetch(`${base}/healthz`)).ok)break;}catch{}
 const b=await chromium.launch();
 const page=await (await b.newContext({viewport:{width:1440,height:1000}})).newPage();
 const errs=[];page.on('pageerror',e=>errs.push(e.message));
-let prompts=[], confirms=[];
+let confirms=[];
 page.on('dialog', async d => {
-  if (d.type()==='prompt'){ prompts.push(d.message()); await d.accept('Brand New Stream'); }
-  else { confirms.push(d.message()); await d.accept(); }
+  confirms.push(d.message()); await d.accept();
 });
 await page.goto(base+'/p/afcea-mission-ready-ai',{waitUntil:'networkidle'});
 
-// 1. Create a workstream from inside the task dialog
+// 1. Create a workstream from inside the task dialog (inline field, not prompt)
 await page.click('#addTask'); await page.waitForTimeout(400);
 const before = await page.locator('#taskWs option').count();
-await page.click('#taskWsNew'); await page.waitForTimeout(900);
+await page.click('#taskWsNew'); await page.waitForTimeout(200);
+await page.fill('#taskWsCreateName', 'Brand New Stream');
+await page.click('#taskWsCreateOk'); await page.waitForTimeout(900);
 const after = await page.locator('#taskWs option').count();
-console.log(`  inline create: prompt=${JSON.stringify(prompts[0])}`);
+console.log(`  inline create: panel -> Create`);
 console.log(`    options ${before} -> ${after} | auto-selected: ${JSON.stringify(await page.locator('#taskWs').inputValue())}`);
 const selText = await page.locator('#taskWs option:checked').innerText();
 console.log(`    selected label: ${JSON.stringify(selText)}`);

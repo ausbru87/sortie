@@ -50,6 +50,16 @@ the identity store, while manually registered non-user assignees live in the
 `people` document. The API presents their union, so password and OIDC users are
 automatically selectable as assignees by display name.
 
+## Prototyping phase
+
+We are prototyping: try ideas, break things, and see what the operator likes.
+Prefer speed and visible iteration over polish-first process. Local Docker on
+aquarius is the sandbox; do not treat every change as production-hardening.
+
+When we go live (homelab + GovCloud for real), we will leave this mode —
+stricter review, compatibility, and deploy discipline. Until then: go fast,
+ship experiments, and refine from feedback.
+
 ## Development workflow
 
 1. Branch from `main` (or work on `main` for small changes).

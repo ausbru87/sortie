@@ -361,16 +361,17 @@
   </footer>
 
   <dialog id="taskDlg">
-    <form method="dialog" id="taskForm">
-      <div class="dlg-head" id="taskDlgTitle">Add task</div>
-      <!-- Two columns on a wide screen: the work you actually do (title,
-           description, subtasks) on the left, metadata on the right, so the
-           description and subtasks are not pushed below the fold by ten
-           metadata controls. Collapses to one column on a phone. -->
+    <form method="dialog" id="taskForm" class="dlgForm">
+      <div class="dlg-head" id="taskDlgTitle">Add objective</div>
+      <!-- Essentials stay above the fold; description / checks / tags / status
+           live under "More details" when creating. Edit opens that section. -->
       <div class="dlg-body dlg-split">
-        <div class="dlgMain">
-          <div class="field"><label>Title</label><input name="title" required /></div>
+        <div class="field dlgTitleField">
+          <label>Title</label>
+          <input name="title" required autocomplete="off" />
+        </div>
 
+        <div class="dlgMain taskDetails">
           <div class="field">
             <div class="descHead">
               <label>Description <span class="hint">(Markdown)</span></label>
@@ -379,7 +380,7 @@
                 <button type="button" class="tabBtn" data-tab="preview" id="descPreviewTab">Preview</button>
               </div>
             </div>
-            <textarea name="notes" id="taskDesc" rows="8" placeholder="Details, links, acceptance criteria... supports **markdown**"></textarea>
+            <textarea name="notes" id="taskDesc" rows="6" placeholder="Details, links, acceptance criteria… supports **markdown**"></textarea>
             <div id="descPreview" class="mdPreview hidden"></div>
           </div>
 
@@ -394,58 +395,81 @@
         </div>
 
         <aside class="dlgSide">
+          <div class="field"><label>Due</label><input name="due" type="date" /></div>
+
           <div class="field"><label>Track</label>
             <div class="selectAdd">
               <select name="workstream" id="taskWs"></select>
-              <button type="button" class="ghost selectAddBtn" id="taskWsNew" title="Create a track">+</button>
+              <button type="button" class="ghost selectAddBtn" id="taskWsNew" title="Create a track" aria-expanded="false" aria-controls="taskWsCreate">+</button>
+            </div>
+            <div class="inlineCreate hidden" id="taskWsCreate">
+              <input type="text" id="taskWsCreateName" placeholder="New track name" maxlength="120" />
+              <button type="button" class="ghost" id="taskWsCreateOk">Create</button>
+              <button type="button" class="linkish" id="taskWsCreateCancel">Cancel</button>
             </div>
           </div>
           <div class="field"><label>Waypoint</label>
             <div class="selectAdd">
               <select name="milestone" id="taskMs"></select>
-              <button type="button" class="ghost selectAddBtn" id="taskMsNew" title="Create a waypoint">+</button>
+              <button type="button" class="ghost selectAddBtn" id="taskMsNew" title="Create a waypoint" aria-expanded="false" aria-controls="taskMsCreate">+</button>
             </div>
-          </div>
-          <div class="field row2">
-            <div class="field">
-            <label>Assignee <span class="hint" id="ownerCount"></span></label>
-            <div id="taskOwnerPicker" class="ownerPicker"></div>
-            <div class="tagPickerFoot">
-              <input type="text" id="newPersonName" placeholder="Add person" maxlength="60" />
-              <button type="button" class="ghost" id="newPersonAdd">Add</button>
+            <div class="inlineCreate hidden" id="taskMsCreate">
+              <input type="text" id="taskMsCreateName" placeholder="New waypoint name" maxlength="120" />
+              <button type="button" class="ghost" id="taskMsCreateOk">Create</button>
+              <button type="button" class="linkish" id="taskMsCreateCancel">Cancel</button>
             </div>
-          </div>
-            <div class="field"><label>Due</label><input name="due" placeholder="2026-01-15" /></div>
-          </div>
-          <div class="field row2">
-            <div class="field"><label>Priority</label>
-              <select name="priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select>
-            </div>
-            <div class="field"><label>Status</label>
-              <select name="status" id="taskStatus"><option value="todo" selected>To do</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="done">Done</option><option value="cancelled">Cancelled</option></select>
-            </div>
-          </div>
-
-          <div class="field hidden" id="cancelledReasonField">
-            <label>Cancellation reason <span class="hint">(required)</span></label>
-            <textarea name="cancelledReason" id="cancelledReason" rows="2" placeholder="Why is this objective being cancelled?"></textarea>
           </div>
 
           <div class="field">
-            <label>Tags <span class="hint" id="taskTagCount"></span></label>
-            <input type="search" id="tagFilter" class="tagFilter" placeholder="Filter tags…" />
-            <div id="taskTagPicker" class="tagPicker"></div>
-            <button type="button" class="linkish tagMoreBtn hidden" id="tagShowAll"></button>
-            <div class="tagPickerFoot">
-              <input type="text" id="newTagName" placeholder="New tag name" maxlength="40" />
-              <select id="newTagScope" title="Where the new tag lives">
-                <option value="project">this sortie</option>
-                <option value="global">all sorties</option>
-              </select>
-              <button type="button" class="ghost" id="newTagAdd">Add</button>
+            <label>Assignee <span class="hint" id="ownerCount"></span></label>
+            <div id="taskOwnerPicker" class="ownerPicker"></div>
+            <div class="registryAdd hidden" id="taskPersonAdd">
+              <div class="tagPickerFoot">
+                <input type="text" id="newPersonName" placeholder="Add person" maxlength="60" />
+                <button type="button" class="ghost" id="newPersonAdd">Add</button>
+              </div>
+            </div>
+            <button type="button" class="linkish registryToggle" id="taskPersonAddToggle">Add person</button>
+          </div>
+
+          <div class="field"><label>Priority</label>
+            <select name="priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select>
+          </div>
+
+          <div class="taskDetails">
+            <div class="field"><label>Status</label>
+              <select name="status" id="taskStatus"><option value="todo" selected>To do</option><option value="in_progress">In progress</option><option value="blocked">Blocked</option><option value="done">Done</option><option value="cancelled">Cancelled</option></select>
+            </div>
+
+            <div class="field hidden" id="cancelledReasonField">
+              <label>Cancellation reason <span class="hint">(required)</span></label>
+              <textarea name="cancelledReason" id="cancelledReason" rows="2" placeholder="Why is this objective being cancelled?"></textarea>
+            </div>
+
+            <div class="field">
+              <label>Tags <span class="hint" id="taskTagCount"></span></label>
+              <input type="search" id="tagFilter" class="tagFilter" placeholder="Filter tags…" />
+              <div id="taskTagPicker" class="tagPicker"></div>
+              <button type="button" class="linkish tagMoreBtn hidden" id="tagShowAll"></button>
+              <div class="registryAdd hidden" id="taskTagAdd">
+                <div class="tagPickerFoot">
+                  <input type="text" id="newTagName" placeholder="New tag name" maxlength="40" />
+                  <select id="newTagScope" title="Where the new tag lives">
+                    <option value="project">this sortie</option>
+                    <option value="global">all sorties</option>
+                  </select>
+                  <button type="button" class="ghost" id="newTagAdd">Add</button>
+                </div>
+              </div>
+              <button type="button" class="linkish registryToggle" id="taskTagAddToggle">New tag</button>
             </div>
           </div>
         </aside>
+      </div>
+      <div class="dlg-detailsBar">
+        <button type="button" class="linkish taskDetailsToggle" id="taskDetailsToggle" aria-expanded="false">
+          More details
+        </button>
       </div>
       <div class="dlg-foot">
         <div class="dlgMove" id="taskMoveWrap">

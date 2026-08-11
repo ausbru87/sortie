@@ -746,6 +746,8 @@ function openTaskDialog(task) {
   expandedSubtasks.clear();
   $('#taskDlgTitle').textContent = task ? 'Objective ' + task.id : 'Add objective';
   f.reset();
+  hideInlineCreates();
+  hideRegistryAdds();
   if (task) {
     f.title.value = task.title || '';
     f.workstream.value = task.workstream || '';
@@ -771,7 +773,63 @@ function openTaskDialog(task) {
   setDescTab('write');
   renderSubtaskList();
   syncCancelledReasonVisibility();
+  // Create stays compact so Save is never below the fold; edit opens details.
+  setTaskDetailsOpen(!!task);
   dlg.showModal();
+  if (!task) f.title.focus();
+}
+
+function setTaskDetailsOpen(open) {
+  const form = $('#taskForm');
+  const btn = $('#taskDetailsToggle');
+  const bar = form && form.querySelector('.dlg-detailsBar');
+  if (!form || !btn) return;
+  form.classList.toggle('is-compact', !open);
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  btn.textContent = open ? 'Hide details' : 'More details';
+  // Editing always shows the full form; hide the disclosure chrome.
+  if (bar) bar.classList.toggle('hidden', !!editingTaskId);
+}
+
+function hideInlineCreates() {
+  ['#taskWsCreate', '#taskMsCreate'].forEach((sel) => {
+    const n = $(sel);
+    if (n) n.classList.add('hidden');
+  });
+  ['#taskWsNew', '#taskMsNew'].forEach((sel) => {
+    const n = $(sel);
+    if (n) n.setAttribute('aria-expanded', 'false');
+  });
+  ['#taskWsCreateName', '#taskMsCreateName'].forEach((sel) => {
+    const n = $(sel);
+    if (n) n.value = '';
+  });
+}
+
+function hideRegistryAdds() {
+  const person = $('#taskPersonAdd');
+  const tag = $('#taskTagAdd');
+  if (person) person.classList.add('hidden');
+  if (tag) tag.classList.add('hidden');
+  const pt = $('#taskPersonAddToggle');
+  const tt = $('#taskTagAddToggle');
+  if (pt) pt.textContent = 'Add person';
+  if (tt) tt.textContent = 'New tag';
+}
+
+function toggleInlineCreate(kind) {
+  const isWs = kind === 'workstreams';
+  const panel = $(isWs ? '#taskWsCreate' : '#taskMsCreate');
+  const btn = $(isWs ? '#taskWsNew' : '#taskMsNew');
+  const input = $(isWs ? '#taskWsCreateName' : '#taskMsCreateName');
+  if (!panel || !btn) return;
+  const opening = panel.classList.contains('hidden');
+  hideInlineCreates();
+  if (opening) {
+    panel.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', 'true');
+    if (input) input.focus();
+  }
 }
 
 function syncCancelledReasonVisibility() {
@@ -832,18 +890,24 @@ function openWorkstreamDialog(w) {
 // Creating a task used to require the workstream or milestone to already
 // exist, with no way to make one without abandoning the dialog.
 async function createGroupInline(kind) {
-  const label = kind === 'workstreams' ? 'track' : 'waypoint';
-  const name = prompt('New ' + label + ' name:');
-  if (name === null) return;
-  if (!name.trim()) return;
+  const isWs = kind === 'workstreams';
+  const panel = $(isWs ? '#taskWsCreate' : '#taskMsCreate');
+  const input = $(isWs ? '#taskWsCreateName' : '#taskMsCreateName');
+  const name = (input && input.value || '').trim();
+  if (!name) {
+    if (!panel || panel.classList.contains('hidden')) toggleInlineCreate(kind);
+    else input.focus();
+    return;
+  }
   try {
-    const made = await papi('POST', kind, { name: name.trim() });
-    STATE = await papi('GET', 'state');           // refresh so the select repopulates
-    const sel = $(kind === 'workstreams' ? '#taskWs' : '#taskMs');
-    fillSelect(sel, kind === 'workstreams' ? STATE.workstreams : STATE.milestones, '(none)');
-    sel.value = made.id;                          // and select what was just made
+    const made = await papi('POST', kind, { name });
+    STATE = await papi('GET', 'state');
+    const sel = $(isWs ? '#taskWs' : '#taskMs');
+    fillSelect(sel, isWs ? STATE.workstreams : STATE.milestones, '(none)');
+    sel.value = made.id;
     syncSelectTitle(sel);
     renderFilters();
+    hideInlineCreates();
   } catch (err) { alert(err.message); }
 }
 
@@ -959,6 +1023,33 @@ function wire() {
   applyThemeToggle();
 
   $('#taskStatus').addEventListener('change', syncCancelledReasonVisibility);
+  $('#taskDetailsToggle').addEventListener('click', () => {
+    setTaskDetailsOpen($('#taskForm').classList.contains('is-compact'));
+  });
+  $('#taskPersonAddToggle').addEventListener('click', () => {
+    const panel = $('#taskPersonAdd');
+    const open = panel.classList.toggle('hidden') === false;
+    $('#taskPersonAddToggle').textContent = open ? 'Hide' : 'Add person';
+    if (open) $('#newPersonName').focus();
+  });
+  $('#taskTagAddToggle').addEventListener('click', () => {
+    const panel = $('#taskTagAdd');
+    const open = panel.classList.toggle('hidden') === false;
+    $('#taskTagAddToggle').textContent = open ? 'Hide' : 'New tag';
+    if (open) $('#newTagName').focus();
+  });
+  $('#taskWsCreateOk').addEventListener('click', () => createGroupInline('workstreams'));
+  $('#taskMsCreateOk').addEventListener('click', () => createGroupInline('milestones'));
+  $('#taskWsCreateCancel').addEventListener('click', hideInlineCreates);
+  $('#taskMsCreateCancel').addEventListener('click', hideInlineCreates);
+  $('#taskWsCreateName').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); createGroupInline('workstreams'); }
+    if (e.key === 'Escape') { e.preventDefault(); hideInlineCreates(); }
+  });
+  $('#taskMsCreateName').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); createGroupInline('milestones'); }
+    if (e.key === 'Escape') { e.preventDefault(); hideInlineCreates(); }
+  });
 
   $('#projectSwitcher').addEventListener('change', (e) => switchProject(e.target.value));
   $('#manageProjectsBtn').addEventListener('click', () => {
@@ -1059,8 +1150,8 @@ function wire() {
     } catch (err) { alert(err.message); }
   });
 
-  $('#taskWsNew').addEventListener('click', () => createGroupInline('workstreams'));
-  $('#taskMsNew').addEventListener('click', () => createGroupInline('milestones'));
+  $('#taskWsNew').addEventListener('click', () => toggleInlineCreate('workstreams'));
+  $('#taskMsNew').addEventListener('click', () => toggleInlineCreate('milestones'));
   $('#wsComplete').addEventListener('click', () => toggleGroupComplete('workstreams', editingWsId, 'workstream', '#wsComplete', '#wsDlg'));
   $('#msComplete').addEventListener('click', () => toggleGroupComplete('milestones', editingMsId, 'milestone', '#msComplete', '#msDlg'));
 
